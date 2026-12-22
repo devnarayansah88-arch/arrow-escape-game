@@ -1,0 +1,960 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Clock,
+  Coins,
+  Heart,
+  Infinity as InfinityIcon,
+  Lightbulb,
+  Pause,
+  RotateCcw,
+  Undo2,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { GameBoard } from './components/GameBoard';
+import {
+  DailyRewardModal,
+  GameOverModal,
+  HowToPlayModal,
+  LevelCompleteModal,
+  PauseModal,
+} from './components/Overlays';
+import { ParticleCanvas, ParticleHandle } from './components/ParticleCanvas';
+import {
+  LevelSelectScreen,
+  MainMenuScreen,
+  SettingsScreen,
+  SplashScreen,
+  ThemesScreen,
+} from './components/Screens';
+import { gameAudio } from './game/audio';
+import {
+  checkArrowPath,
+  createTilesFromLevel,
+  findBestHint,
+  getLevel,
+  TOTAL_LEVELS,
+} from './game/levels';
+import {
+  canClaimDaily,
+  createDefaultSave,
+  getNextDailyRewardInfo,
+  getTodayKey,
+  loadSave,
+  persistSave,
+} from './game/storage';
+import { getThemeById } from './game/themes';
+import {
+  ArrowTile,
+  CompletionResult,
+  GameOverlay,
+  GameSettings,
+  SaveData,
+  Screen,
+  UndoSnapshot,
+} from './game/types';
+
+const MAX_HEARTS = 3;
+const HINT_COST = 25;
+const REVIVE_COST = 50;
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+function formatTime(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export default function App() {
+  const [save, setSave] = useState<SaveData>(() => loadSave());
+  const [screen, setScreen] = useState<Screen>('SPLASH');
+  const [settingsReturnTo, setSettingsReturnTo] = useState<'MENU' | 'GAME'>('MENU');
+  const [overlay, setOverlay] = useState<GameOverlay>('NONE');
+  const [showDailyModal, setShowDailyModal] = useState(false);
+  const [showHowToModal, setShowHowToModal] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Active level state
+  const [levelId, setLevelId] = useState<number>(1);
+  const [attemptKey, setAttemptKey] = useState<number>(0);
+  const [tiles, setTiles] = useState<ArrowTile[]>(() => createTilesFromLevel(getLevel(1)));
+  const [exitingIds, setExitingIds] = useState<Set<number>>(() => new Set());
+  const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
+  const [moves, setMoves] = useState<number>(0);
+  const [mistakes, setMistakes] = useState<number>(0);
+  const [maxHearts, setMaxHearts] = useState<number>(MAX_HEARTS);
+  const [hintsUsed, setHintsUsed] = useState<number>(0);
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
+  const [combo, setCombo] = useState<number>(0);
+  const [hintTileId, setHintTileId] = useState<number | null>(null);
+  const [blockedEffect, setBlockedEffect] = useState<{
+    tileId: number;
+    blockerId: number;
+    fromR: number;
+    fromC: number;
+    toR: number;
+    toC: number;
+  } | null>(null);
+  const [completionResult, setCompletionResult] = useState<CompletionResult | null>(null);
+
+  // PWA install prompt
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isInstalled, setIsInstalled] = useState(false);
+
+  const particlesRef = useRef<ParticleHandle | null>(null);
+  const blockedTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const completedLockRef = useRef<boolean>(false);
+  const exitingIdsRef = useRef<Set<number>>(new Set());
+
+  const theme = useMemo(() => getThemeById(save.activeThemeId), [save.activeThemeId]);
+  const level = useMemo(() => getLevel(levelId), [levelId]);
+  const remainingCount = useMemo(
+    () => tiles.filter((t) => !t.removed).length,
+    [tiles]
+  );
+
+  // Persist save changes
+  useEffect(() => {
+    persistSave(save);
+  }, [save]);
+
+  // Configure audio engine whenever settings change
+  useEffect(() => {
+    gameAudio.configure({
+      sfxEnabled: save.settings.sfxEnabled,
+      musicEnabled: save.settings.musicEnabled,
+      hapticsEnabled: save.settings.hapticsEnabled,
+    });
+  }, [save.settings.sfxEnabled, save.settings.musicEnabled, save.settings.hapticsEnabled]);
+
+  // Sync mobile status bar theme color
+  useEffect(() => {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', theme.canvasBg);
+    }
+    document.body.style.backgroundColor = theme.canvasBg;
+  }, [theme.canvasBg]);
+
+  // Splash auto-transition
+  useEffect(() => {
+    if (screen !== 'SPLASH') return;
+    const t = window.setTimeout(() => setScreen('MENU'), 1400);
+    return () => window.clearTimeout(t);
+  }, [screen]);
+
+  // PWA install prompt listeners
+  useEffect(() => {
+    const standalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+    setIsInstalled(standalone);
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setIsInstalled(true);
+      setInstallPrompt(null);
+    };
+
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
+  }, []);
+
+  // Active gameplay timer
+  useEffect(() => {
+    if (screen !== 'GAME' || overlay !== 'NONE') return;
+    const interval = window.setInterval(() => {
+      if (!document.hidden) {
+        setElapsedSec((prev) => prev + 1);
+      }
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [screen, overlay]);
+
+  // Clean up timers on unmount
+  useEffect(() => {
+    return () => {
+      if (blockedTimerRef.current !== null) window.clearTimeout(blockedTimerRef.current);
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      gameAudio.stopMusic();
+    };
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2200);
+  }, []);
+
+  const startLevel = useCallback(
+    (targetId: number) => {
+      gameAudio.unlock();
+      gameAudio.playUi();
+      const clamped = Math.max(1, Math.min(TOTAL_LEVELS, targetId));
+      const def = getLevel(clamped);
+      const freshTiles = createTilesFromLevel(def);
+      completedLockRef.current = false;
+      exitingIdsRef.current = new Set();
+      setLevelId(clamped);
+      setAttemptKey((k) => k + 1);
+      setTiles(freshTiles);
+      setExitingIds(new Set());
+      setUndoStack([]);
+      setMoves(0);
+      setMistakes(0);
+      setMaxHearts(MAX_HEARTS);
+      setHintsUsed(0);
+      setElapsedSec(0);
+      setCombo(0);
+      setBlockedEffect(null);
+      setCompletionResult(null);
+      setOverlay('NONE');
+
+      // Show a friendly starter hint on Level 1 if player hasn't seen tutorial yet
+      if (clamped === 1 && !save.tutorialSeen) {
+        const starter = findBestHint(freshTiles, def.size);
+        setHintTileId(starter ? starter.id : null);
+      } else {
+        setHintTileId(null);
+      }
+
+      setScreen('GAME');
+    },
+    [save.tutorialSeen]
+  );
+
+  const handleLevelComplete = useCallback(
+    (finalMoves: number, finalMistakes: number, finalTime: number, finalHints: number) => {
+      if (completedLockRef.current) return;
+      completedLockRef.current = true;
+
+      gameAudio.playWin();
+      particlesRef.current?.emitConfetti();
+
+      const stars =
+        finalMistakes === 0 && finalTime <= level.parTimeSec * 1.45
+          ? 3
+          : finalMistakes <= 1
+            ? 2
+            : 1;
+
+      const timeBonus = Math.max(0, Math.round(500 - finalTime * 4));
+      const perfectBonus = finalMistakes === 0 ? 300 : finalMistakes === 1 ? 150 : 0;
+      const hintPenalty = finalHints * 35;
+      const score = Math.max(100, level.arrowCount * 100 + timeBonus + perfectBonus - hintPenalty);
+
+      const prevProg = save.progress[level.id];
+      const isFirstClear = !prevProg?.completed;
+      const isNewBest = !prevProg || score > prevProg.bestScore;
+      const firstClearBonus = isFirstClear ? level.rewardCoins : 0;
+      const coinsEarned = isFirstClear ? level.rewardCoins + stars * 8 : 6;
+
+      setSave((prev) => {
+        const existing = prev.progress[level.id];
+        const nextBestStars = Math.max(existing?.stars ?? 0, stars);
+        const nextBestScore = Math.max(existing?.bestScore ?? 0, score);
+        const nextBestTime =
+          existing && existing.bestTimeSec > 0
+            ? Math.min(existing.bestTimeSec, finalTime)
+            : finalTime;
+
+        return {
+          ...prev,
+          unlockedLevel: Math.min(TOTAL_LEVELS, Math.max(prev.unlockedLevel, level.id + 1)),
+          coins: prev.coins + coinsEarned,
+          progress: {
+            ...prev.progress,
+            [level.id]: {
+              stars: nextBestStars,
+              bestScore: nextBestScore,
+              bestTimeSec: nextBestTime,
+              completed: true,
+            },
+          },
+        };
+      });
+
+      setCompletionResult({
+        levelId: level.id,
+        stars,
+        score,
+        isNewBest,
+        timeSec: finalTime,
+        moves: finalMoves,
+        mistakes: finalMistakes,
+        coinsEarned,
+        firstClearBonus,
+      });
+
+      window.setTimeout(() => {
+        setOverlay('COMPLETE');
+      }, 280);
+    },
+    [level, save.progress]
+  );
+
+  const handleTileTap = useCallback(
+    (tile: ArrowTile, el: HTMLElement) => {
+      if (overlay !== 'NONE' || tile.removed || exitingIdsRef.current.has(tile.id)) return;
+      gameAudio.unlock();
+
+      const rect = el.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+
+      const check = checkArrowPath(tile, tiles, level.size);
+
+      if (check.clear) {
+        const nextMoves = moves + 1;
+        const nextCombo = combo + 1;
+        gameAudio.playClear(combo);
+        particlesRef.current?.emitExit(cx, cy, tile.dir, theme.arrows[tile.dir].fill);
+
+        // Save undo snapshot of currently removed tiles before removing this one
+        const prevRemoved = tiles.filter((t) => t.removed).map((t) => t.id);
+        setUndoStack((prev) => [
+          ...prev.slice(-30),
+          { removedIds: prevRemoved, moves, mistakes },
+        ]);
+
+        setMoves(nextMoves);
+        setCombo(nextCombo);
+        setBlockedEffect(null);
+        if (hintTileId === tile.id) {
+          setHintTileId(null);
+        }
+        if (level.id === 1 && !save.tutorialSeen) {
+          setSave((prev) => ({ ...prev, tutorialSeen: true }));
+        }
+
+        // Mark exiting for smooth GPU animation
+        const nextExiting = new Set(exitingIdsRef.current);
+        nextExiting.add(tile.id);
+        exitingIdsRef.current = nextExiting;
+        setExitingIds(new Set(nextExiting));
+
+        const updatedTiles = tiles.map((t) =>
+          t.id === tile.id ? { ...t, removed: true } : t
+        );
+        setTiles(updatedTiles);
+
+        window.setTimeout(() => {
+          const copy = new Set(exitingIdsRef.current);
+          copy.delete(tile.id);
+          exitingIdsRef.current = copy;
+          setExitingIds(new Set(copy));
+        }, 250);
+
+        const leftAfter = updatedTiles.filter((t) => !t.removed).length;
+        if (leftAfter === 0) {
+          handleLevelComplete(nextMoves, mistakes, elapsedSec, hintsUsed);
+        }
+      } else {
+        // Blocked tap feedback
+        gameAudio.playBlocked();
+        particlesRef.current?.emitBlocked(cx, cy, theme.danger);
+        setCombo(0);
+
+        const blocker = check.blocker;
+        if (blocker) {
+          setBlockedEffect({
+            tileId: tile.id,
+            blockerId: blocker.id,
+            fromR: tile.r,
+            fromC: tile.c,
+            toR: blocker.r,
+            toC: blocker.c,
+          });
+          if (blockedTimerRef.current !== null) window.clearTimeout(blockedTimerRef.current);
+          blockedTimerRef.current = window.setTimeout(() => setBlockedEffect(null), 520);
+        }
+
+        const nextMistakes = mistakes + 1;
+        setMistakes(nextMistakes);
+        if (!save.settings.zenMode && nextMistakes >= maxHearts) {
+          window.setTimeout(() => {
+            gameAudio.playLose();
+            setOverlay('GAME_OVER');
+          }, 260);
+        }
+      }
+    },
+    [
+      overlay,
+      tiles,
+      level.size,
+      level.id,
+      moves,
+      combo,
+      mistakes,
+      elapsedSec,
+      hintsUsed,
+      hintTileId,
+      maxHearts,
+      theme.arrows,
+      theme.danger,
+      save.tutorialSeen,
+      save.settings.zenMode,
+      handleLevelComplete,
+    ]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (overlay !== 'NONE' || undoStack.length === 0) return;
+    gameAudio.unlock();
+    gameAudio.playUndo();
+    const last = undoStack[undoStack.length - 1];
+    const removedSet = new Set(last.removedIds);
+    setTiles((prev) => prev.map((t) => ({ ...t, removed: removedSet.has(t.id) })));
+    setUndoStack((prev) => prev.slice(0, -1));
+    setMoves(last.moves);
+    setHintTileId(null);
+    setBlockedEffect(null);
+    setCombo(0);
+  }, [overlay, undoStack]);
+
+  const handleHint = useCallback(() => {
+    if (overlay !== 'NONE') return;
+    gameAudio.unlock();
+    const best = findBestHint(tiles, level.size);
+    if (!best) return;
+
+    if (hintTileId === best.id) {
+      showToast('Tap the highlighted arrow');
+      return;
+    }
+
+    if (save.freeHints > 0) {
+      setSave((prev) => ({ ...prev, freeHints: Math.max(0, prev.freeHints - 1) }));
+      setHintTileId(best.id);
+      setHintsUsed((h) => h + 1);
+      gameAudio.playHint();
+      return;
+    }
+
+    if (save.coins >= HINT_COST) {
+      setSave((prev) => ({ ...prev, coins: prev.coins - HINT_COST }));
+      setHintTileId(best.id);
+      setHintsUsed((h) => h + 1);
+      gameAudio.playHint();
+      showToast(`Hint used (-${HINT_COST} coins)`);
+    } else {
+      gameAudio.playBlocked();
+      showToast(`Need ${HINT_COST} coins for a hint`);
+    }
+  }, [overlay, tiles, level.size, hintTileId, save.freeHints, save.coins, showToast]);
+
+  const handleRevive = useCallback(() => {
+    if (save.coins < REVIVE_COST) {
+      showToast(`Need ${REVIVE_COST} coins`);
+      return;
+    }
+    gameAudio.playCoin();
+    setSave((prev) => ({ ...prev, coins: prev.coins - REVIVE_COST }));
+    setMaxHearts((h) => h + 1);
+    setOverlay('NONE');
+    showToast('+1 heart added');
+  }, [save.coins, showToast]);
+
+  const handleClaimDaily = useCallback(() => {
+    if (!canClaimDaily(save)) return;
+    const reward = getNextDailyRewardInfo(save);
+    gameAudio.playCoin();
+    particlesRef.current?.emitConfetti();
+    setSave((prev) => ({
+      ...prev,
+      coins: prev.coins + reward.coins,
+      freeHints: prev.freeHints + 1,
+      lastDailyClaimDate: getTodayKey(),
+      dailyStreak: reward.streak,
+    }));
+    showToast(`Claimed +${reward.coins} coins & +1 free hint!`);
+    setShowDailyModal(false);
+  }, [save, showToast]);
+
+  const handleToggleSetting = useCallback((key: keyof GameSettings) => {
+    gameAudio.unlock();
+    setSave((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        [key]: !prev.settings[key],
+      },
+    }));
+    gameAudio.playUi();
+  }, []);
+
+  const handleResetProgress = useCallback(() => {
+    const fresh = createDefaultSave();
+    setSave(fresh);
+    persistSave(fresh);
+    showToast('Progress reset');
+  }, [showToast]);
+
+  const handleInstall = useCallback(async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const res = await installPrompt.userChoice;
+    if (res.outcome === 'accepted') {
+      setIsInstalled(true);
+    }
+    setInstallPrompt(null);
+  }, [installPrompt]);
+
+  // Keyboard shortcuts for desktop comfort
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (screen !== 'GAME') return;
+      if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
+        if (overlay === 'NONE') setOverlay('PAUSED');
+        else if (overlay === 'PAUSED') setOverlay('NONE');
+      } else if ((e.key === 'z' || e.key === 'Z') && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        handleUndo();
+      } else if (e.key === 'u' || e.key === 'U') {
+        handleUndo();
+      } else if (e.key === 'h' || e.key === 'H') {
+        handleHint();
+      } else if (e.key === 'r' || e.key === 'R') {
+        if (overlay === 'NONE' || overlay === 'PAUSED') startLevel(levelId);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [screen, overlay, levelId, handleUndo, handleHint, startLevel]);
+
+  const dailyReady = canClaimDaily(save);
+  const dailyInfo = getNextDailyRewardInfo(save);
+  const heartsLeft = Math.max(0, maxHearts - mistakes);
+  const bestForCurrentLevel = save.progress[level.id]?.bestScore ?? 0;
+
+  return (
+    <div
+      className="relative h-full w-full overflow-y-auto overflow-x-hidden"
+      style={{ backgroundColor: theme.canvasBg, color: theme.textPrimary }}
+    >
+      <ParticleCanvas ref={particlesRef} />
+
+      {screen === 'SPLASH' && (
+        <SplashScreen
+          theme={theme}
+          onSkip={() => {
+            gameAudio.unlock();
+            setScreen('MENU');
+          }}
+        />
+      )}
+
+      {screen === 'MENU' && (
+        <MainMenuScreen
+          theme={theme}
+          save={save}
+          onPlay={(id) => startLevel(id)}
+          onOpenLevels={() => {
+            gameAudio.unlock();
+            gameAudio.playUi();
+            setScreen('LEVELS');
+          }}
+          onOpenThemes={() => {
+            gameAudio.unlock();
+            gameAudio.playUi();
+            setScreen('THEMES');
+          }}
+          onOpenSettings={() => {
+            gameAudio.unlock();
+            gameAudio.playUi();
+            setSettingsReturnTo('MENU');
+            setScreen('SETTINGS');
+          }}
+          onOpenDaily={() => {
+            gameAudio.unlock();
+            gameAudio.playUi();
+            setShowDailyModal(true);
+          }}
+          onOpenHowTo={() => {
+            gameAudio.unlock();
+            gameAudio.playUi();
+            setShowHowToModal(true);
+          }}
+          canInstall={!isInstalled && installPrompt !== null}
+          onInstall={handleInstall}
+        />
+      )}
+
+      {screen === 'LEVELS' && (
+        <LevelSelectScreen
+          theme={theme}
+          save={save}
+          onBack={() => {
+            gameAudio.playUi();
+            setScreen('MENU');
+          }}
+          onSelectLevel={(id) => startLevel(id)}
+        />
+      )}
+
+      {screen === 'THEMES' && (
+        <ThemesScreen
+          theme={theme}
+          save={save}
+          onBack={() => {
+            gameAudio.playUi();
+            setScreen('MENU');
+          }}
+          onSelectTheme={(id) => {
+            gameAudio.playUi();
+            setSave((prev) => ({ ...prev, activeThemeId: id }));
+            showToast('Theme equipped');
+          }}
+          onBuyTheme={(id, cost) => {
+            if (save.coins < cost) {
+              gameAudio.playBlocked();
+              showToast(`Need ${cost} coins`);
+              return;
+            }
+            gameAudio.playCoin();
+            setSave((prev) => ({
+              ...prev,
+              coins: prev.coins - cost,
+              unlockedThemes: Array.from(new Set([...prev.unlockedThemes, id])),
+              activeThemeId: id,
+            }));
+            showToast('Theme unlocked & equipped!');
+          }}
+        />
+      )}
+
+      {screen === 'SETTINGS' && (
+        <SettingsScreen
+          theme={theme}
+          settings={save.settings}
+          onBack={() => {
+            gameAudio.playUi();
+            if (settingsReturnTo === 'GAME') {
+              setScreen('GAME');
+              setOverlay('PAUSED');
+            } else {
+              setScreen('MENU');
+            }
+          }}
+          onToggleSetting={handleToggleSetting}
+          onResetProgress={handleResetProgress}
+        />
+      )}
+
+      {screen === 'GAME' && (
+        <div
+          className="anim-screen flex min-h-full w-full flex-col justify-between"
+          style={{ backgroundColor: theme.canvasBg, color: theme.textPrimary }}
+        >
+          {/* Top Compact HUD */}
+          <header className="pt-safe mx-auto w-full max-w-2xl px-4 py-3">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  gameAudio.playUi();
+                  setScreen('LEVELS');
+                  setOverlay('NONE');
+                }}
+                aria-label="Back to level select"
+                className="flex h-11 w-11 items-center justify-center rounded-xl cursor-pointer transition-transform active:scale-95"
+                style={{
+                  backgroundColor: theme.surfaceBg,
+                  border: `1px solid ${theme.surfaceBorder}`,
+                }}
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+
+              <div className="text-center">
+                <div className="flex items-center justify-center gap-1.5">
+                  <span className="font-display text-lg font-extrabold leading-none">
+                    Level {level.id}
+                  </span>
+                </div>
+                <p
+                  className="mt-1 font-mono-num text-[11px] font-medium leading-none"
+                  style={{ color: theme.textSecondary }}
+                >
+                  {level.tierLabel} · {level.size}×{level.size}
+                  {bestForCurrentLevel > 0 ? ` · Best ${bestForCurrentLevel}` : ''}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  gameAudio.playUi();
+                  setOverlay('PAUSED');
+                }}
+                aria-label="Pause game"
+                className="flex h-11 w-11 items-center justify-center rounded-xl cursor-pointer transition-transform active:scale-95"
+                style={{
+                  backgroundColor: theme.surfaceBg,
+                  border: `1px solid ${theme.surfaceBorder}`,
+                }}
+              >
+                <Pause className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Compact Status Strip */}
+            <div
+              className="mt-3 flex items-center justify-between rounded-2xl px-4 py-2.5 text-xs font-semibold"
+              style={{
+                backgroundColor: theme.surfaceBg,
+                border: `1px solid ${theme.surfaceBorder}`,
+              }}
+            >
+              {/* Hearts or Zen */}
+              <div className="flex items-center gap-1" aria-label={save.settings.zenMode ? 'Zen mode' : `${heartsLeft} hearts left`}>
+                {save.settings.zenMode ? (
+                  <span className="flex items-center gap-1" style={{ color: theme.accent }}>
+                    <InfinityIcon className="h-4 w-4" />
+                    <span>Zen</span>
+                  </span>
+                ) : (
+                  Array.from({ length: maxHearts }).map((_, idx) => (
+                    <Heart
+                      key={idx}
+                      className="h-4 w-4 transition-transform duration-150"
+                      style={{
+                        color: idx < heartsLeft ? theme.danger : theme.surfaceBorder,
+                        fill: idx < heartsLeft ? theme.danger : 'transparent',
+                        transform: idx < heartsLeft ? 'scale(1)' : 'scale(0.85)',
+                      }}
+                    />
+                  ))
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 font-mono-num" style={{ color: theme.textPrimary }}>
+                <Clock className="h-3.5 w-3.5" style={{ color: theme.textSecondary }} />
+                <span>{formatTime(elapsedSec)}</span>
+              </div>
+
+              <div className="font-mono-num" style={{ color: theme.textSecondary }}>
+                <span style={{ color: theme.textPrimary }}>{moves}</span> moves
+              </div>
+
+              <div className="font-mono-num" style={{ color: theme.textSecondary }}>
+                <span style={{ color: theme.textPrimary }}>{remainingCount}</span> left
+              </div>
+            </div>
+          </header>
+
+          {/* Center Interactive Game Board */}
+          <main className="flex flex-1 flex-col items-center justify-center px-3 py-2">
+            <GameBoard
+              size={level.size}
+              tiles={tiles}
+              theme={theme}
+              exitingIds={exitingIds}
+              blockedEffect={blockedEffect}
+              hintTileId={hintTileId}
+              showBlockGuide={save.settings.showBlockGuide}
+              onTileTap={handleTileTap}
+              levelKey={`${level.id}-${attemptKey}`}
+            />
+
+            {/* Tutorial Strip (Level 1 only until first arrow cleared) */}
+            {level.id === 1 && !save.tutorialSeen && (
+              <div
+                className="mt-4 max-w-sm rounded-2xl px-4 py-2.5 text-center text-xs font-medium"
+                style={{
+                  backgroundColor: theme.accentSoft,
+                  color: theme.accent,
+                }}
+              >
+                Tap the highlighted arrow — its path to the edge is clear! Clear all arrows to win.
+              </div>
+            )}
+          </main>
+
+          {/* Bottom Thumb-Zone Control Dock */}
+          <footer className="pb-safe mx-auto w-full max-w-md px-4 pt-2">
+            <div className="grid grid-cols-5 gap-2">
+              <button
+                type="button"
+                disabled={undoStack.length === 0 || overlay !== 'NONE'}
+                onClick={handleUndo}
+                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
+                style={{
+                  backgroundColor: theme.surfaceBg,
+                  border: `1px solid ${theme.surfaceBorder}`,
+                }}
+              >
+                <Undo2 className="h-5 w-5" />
+                <span>Undo</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleHint}
+                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95"
+                style={{
+                  backgroundColor: theme.surfaceBg,
+                  border: `1px solid ${hintTileId ? theme.gold : theme.surfaceBorder}`,
+                }}
+              >
+                <Lightbulb
+                  className="h-5 w-5"
+                  style={{ color: save.freeHints > 0 || hintTileId ? theme.gold : theme.textPrimary }}
+                />
+                <span className="font-mono-num">
+                  {save.freeHints > 0 ? `Hint (${save.freeHints})` : `${HINT_COST}c`}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => startLevel(level.id)}
+                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95"
+                style={{
+                  backgroundColor: theme.surfaceBg,
+                  border: `1px solid ${theme.surfaceBorder}`,
+                }}
+              >
+                <RotateCcw className="h-5 w-5" />
+                <span>Restart</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleToggleSetting('sfxEnabled')}
+                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95"
+                style={{
+                  backgroundColor: theme.surfaceBg,
+                  border: `1px solid ${theme.surfaceBorder}`,
+                }}
+              >
+                {save.settings.sfxEnabled ? (
+                  <Volume2 className="h-5 w-5" />
+                ) : (
+                  <VolumeX className="h-5 w-5" style={{ color: theme.textSecondary }} />
+                )}
+                <span>{save.settings.sfxEnabled ? 'Sound' : 'Muted'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  gameAudio.playUi();
+                  setOverlay('PAUSED');
+                }}
+                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95"
+                style={{
+                  backgroundColor: theme.surfaceBg,
+                  border: `1px solid ${theme.surfaceBorder}`,
+                }}
+              >
+                <Coins className="h-4 w-4" style={{ color: theme.gold }} />
+                <span className="font-mono-num">{save.coins}</span>
+              </button>
+            </div>
+          </footer>
+        </div>
+      )}
+
+      {/* Overlays */}
+      {overlay === 'PAUSED' && (
+        <PauseModal
+          theme={theme}
+          levelId={level.id}
+          onResume={() => {
+            gameAudio.playUi();
+            setOverlay('NONE');
+          }}
+          onRestart={() => startLevel(level.id)}
+          onOpenSettings={() => {
+            gameAudio.playUi();
+            setSettingsReturnTo('GAME');
+            setOverlay('NONE');
+            setScreen('SETTINGS');
+          }}
+          onHome={() => {
+            gameAudio.playUi();
+            setOverlay('NONE');
+            setScreen('MENU');
+          }}
+        />
+      )}
+
+      {overlay === 'COMPLETE' && completionResult && (
+        <LevelCompleteModal
+          theme={theme}
+          result={completionResult}
+          hasNext={level.id < TOTAL_LEVELS}
+          onNext={() => startLevel(level.id + 1)}
+          onReplay={() => startLevel(level.id)}
+          onLevels={() => {
+            gameAudio.playUi();
+            setOverlay('NONE');
+            setScreen('LEVELS');
+          }}
+        />
+      )}
+
+      {overlay === 'GAME_OVER' && (
+        <GameOverModal
+          theme={theme}
+          coins={save.coins}
+          reviveCost={REVIVE_COST}
+          onRetry={() => startLevel(level.id)}
+          onRevive={handleRevive}
+          onLevels={() => {
+            gameAudio.playUi();
+            setOverlay('NONE');
+            setScreen('LEVELS');
+          }}
+        />
+      )}
+
+      {showDailyModal && (
+        <DailyRewardModal
+          theme={theme}
+          canClaim={dailyReady}
+          currentDay={dailyInfo.day}
+          streak={save.dailyStreak}
+          onClaim={handleClaimDaily}
+          onClose={() => setShowDailyModal(false)}
+        />
+      )}
+
+      {showHowToModal && (
+        <HowToPlayModal
+          theme={theme}
+          onClose={() => setShowHowToModal(false)}
+        />
+      )}
+
+      {/* Lightweight Toast */}
+      {toast && (
+        <div
+          className="pointer-events-none fixed left-1/2 top-16 z-50 -translate-x-1/2 rounded-full px-4 py-2 text-xs font-semibold shadow-lg"
+          style={{
+            backgroundColor: theme.isDark ? '#F1F5F9' : '#132033',
+            color: theme.isDark ? '#0D1726' : '#FFFFFF',
+          }}
+          role="status"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,211 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-body);
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+  }
+
+  button {
+    touch-action: manipulation;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+}
+
+@keyframes screen-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes modal-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes splash-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes hint-pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.07);
+    opacity: 0.92;
+  }
+}
+
+@keyframes blocker-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-4px, 0, 0); }
+  40% { transform: translate3d(4px, 0, 0); }
+  60% { transform: translate3d(-3px, 0, 0); }
+  80% { transform: translate3d(3px, 0, 0); }
+}
+
+@keyframes arrow-exit-up {
+  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+  100% { transform: translate3d(0, -180%, 0) scale(0.86); opacity: 0; }
+}
+@keyframes arrow-exit-right {
+  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+  100% { transform: translate3d(180%, 0, 0) scale(0.86); opacity: 0; }
+}
+@keyframes arrow-exit-down {
+  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+  100% { transform: translate3d(0, 180%, 0) scale(0.86); opacity: 0; }
+}
+@keyframes arrow-exit-left {
+  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+  100% { transform: translate3d(-180%, 0, 0) scale(0.86); opacity: 0; }
+}
+
+@keyframes arrow-bump-up {
+  0% { transform: translate3d(0, 0, 0); }
+  30% { transform: translate3d(0, -24%, 0) scale(0.96); }
+  60% { transform: translate3d(0, 6%, 0); }
+  100% { transform: translate3d(0, 0, 0); }
+}
+@keyframes arrow-bump-right {
+  0% { transform: translate3d(0, 0, 0); }
+  30% { transform: translate3d(24%, 0, 0) scale(0.96); }
+  60% { transform: translate3d(-6%, 0, 0); }
+  100% { transform: translate3d(0, 0, 0); }
+}
+@keyframes arrow-bump-down {
+  0% { transform: translate3d(0, 0, 0); }
+  30% { transform: translate3d(0, 24%, 0) scale(0.96); }
+  60% { transform: translate3d(0, -6%, 0); }
+  100% { transform: translate3d(0, 0, 0); }
+}
+@keyframes arrow-bump-left {
+  0% { transform: translate3d(0, 0, 0); }
+  30% { transform: translate3d(-24%, 0, 0) scale(0.96); }
+  60% { transform: translate3d(6%, 0, 0); }
+  100% { transform: translate3d(0, 0, 0); }
+}
+
+@keyframes tile-spawn {
+  from {
+    opacity: 0;
+    transform: scale(0.82);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes star-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.4) rotate(-18deg);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.16) rotate(4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.anim-screen {
+  animation: screen-fade-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-modal {
+  animation: modal-pop 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-splash {
+  animation: splash-rise 480ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-hint {
+  animation: hint-pulse 950ms ease-in-out infinite;
+}
+
+.anim-blocker {
+  animation: blocker-shake 280ms ease-in-out;
+}
+
+.anim-exit-0 { animation: arrow-exit-up 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; }
+.anim-exit-1 { animation: arrow-exit-right 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; }
+.anim-exit-2 { animation: arrow-exit-down 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; }
+.anim-exit-3 { animation: arrow-exit-left 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; }
+
+.anim-bump-0 { animation: arrow-bump-up 260ms cubic-bezier(0.22, 1, 0.36, 1); }
+.anim-bump-1 { animation: arrow-bump-right 260ms cubic-bezier(0.22, 1, 0.36, 1); }
+.anim-bump-2 { animation: arrow-bump-down 260ms cubic-bezier(0.22, 1, 0.36, 1); }
+.anim-bump-3 { animation: arrow-bump-left 260ms cubic-bezier(0.22, 1, 0.36, 1); }
+
+.anim-spawn {
+  animation: tile-spawn 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-star-pop {
+  animation: star-pop 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-screen,
+  .anim-modal,
+  .anim-splash,
+  .anim-hint,
+  .anim-blocker,
+  .anim-spawn,
+  .anim-star-pop {
+    animation: none !important;
+  }
+}

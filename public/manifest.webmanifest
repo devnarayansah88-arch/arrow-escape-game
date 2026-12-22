@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "Arrow Escape – Mind Challenge",
+  "short_name": "ArrowEscape",
+  "description": "Tap directional arrows in the right order to clear 100 verified logic puzzles offline.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#EEF2F7",
+  "background_color": "#EEF2F7",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -1,0 +1,489 @@
+import React from 'react';
+import {
+  ArrowRight,
+  Coins,
+  Gift,
+  Grid2x2,
+  Heart,
+  Home,
+  Play,
+  RotateCcw,
+  Settings,
+  Star,
+  X,
+} from 'lucide-react';
+import { DAILY_REWARDS } from '../game/storage';
+import { CompletionResult, Direction, ThemePalette } from '../game/types';
+import { ArrowGlyph } from './ArrowGlyph';
+
+function formatTime(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/* -------------------- Backdrop Wrapper -------------------- */
+const ModalBackdrop: React.FC<{
+  children: React.ReactNode;
+  onClose?: () => void;
+}> = ({ children, onClose }) => (
+  <div
+    className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+    onClick={(e) => {
+      if (e.target === e.currentTarget && onClose) onClose();
+    }}
+  >
+    {children}
+  </div>
+);
+
+/* -------------------- Pause Modal -------------------- */
+export const PauseModal: React.FC<{
+  theme: ThemePalette;
+  levelId: number;
+  onResume: () => void;
+  onRestart: () => void;
+  onOpenSettings: () => void;
+  onHome: () => void;
+}> = ({ theme, levelId, onResume, onRestart, onOpenSettings, onHome }) => (
+  <ModalBackdrop onClose={onResume}>
+    <div
+      className="anim-modal w-full max-w-xs rounded-3xl p-6 text-center shadow-2xl"
+      style={{
+        backgroundColor: theme.surfaceBg,
+        border: `1px solid ${theme.surfaceBorder}`,
+        color: theme.textPrimary,
+      }}
+    >
+      <p className="font-mono-num text-xs font-semibold" style={{ color: theme.textSecondary }}>
+        Level {levelId}
+      </p>
+      <h2 className="font-display mt-1 text-2xl font-extrabold">Paused</h2>
+
+      <div className="mt-6 flex flex-col gap-2.5">
+        <button
+          type="button"
+          onClick={onResume}
+          className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-sm font-bold cursor-pointer active:scale-[0.98]"
+          style={{ backgroundColor: theme.accent, color: theme.accentText }}
+        >
+          <Play className="h-4 w-4 fill-current" />
+          Resume
+        </button>
+
+        <button
+          type="button"
+          onClick={onRestart}
+          className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-sm font-semibold cursor-pointer active:scale-[0.98]"
+          style={{
+            backgroundColor: theme.cellBg,
+            color: theme.textPrimary,
+            border: `1px solid ${theme.surfaceBorder}`,
+          }}
+        >
+          <RotateCcw className="h-4 w-4" />
+          Restart Level
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-sm font-semibold cursor-pointer active:scale-[0.98]"
+          style={{
+            backgroundColor: theme.cellBg,
+            color: theme.textPrimary,
+            border: `1px solid ${theme.surfaceBorder}`,
+          }}
+        >
+          <Settings className="h-4 w-4" />
+          Settings
+        </button>
+
+        <button
+          type="button"
+          onClick={onHome}
+          className="flex h-11 w-full items-center justify-center gap-2 rounded-2xl text-sm font-medium cursor-pointer"
+          style={{ color: theme.textSecondary }}
+        >
+          <Home className="h-4 w-4" />
+          Main Menu
+        </button>
+      </div>
+    </div>
+  </ModalBackdrop>
+);
+
+/* -------------------- Level Complete Modal -------------------- */
+export const LevelCompleteModal: React.FC<{
+  theme: ThemePalette;
+  result: CompletionResult;
+  hasNext: boolean;
+  onNext: () => void;
+  onReplay: () => void;
+  onLevels: () => void;
+}> = ({ theme, result, hasNext, onNext, onReplay, onLevels }) => (
+  <ModalBackdrop>
+    <div
+      className="anim-modal w-full max-w-sm rounded-3xl p-6 text-center shadow-2xl"
+      style={{
+        backgroundColor: theme.surfaceBg,
+        border: `1px solid ${theme.surfaceBorder}`,
+        color: theme.textPrimary,
+      }}
+    >
+      <p className="font-mono-num text-xs font-semibold" style={{ color: theme.textSecondary }}>
+        Level {result.levelId} Cleared
+      </p>
+      <h2 className="font-display mt-1 text-3xl font-extrabold">
+        {result.stars === 3 ? 'Brilliant!' : result.stars === 2 ? 'Well Done!' : 'Cleared!'}
+      </h2>
+
+      {/* Stars */}
+      <div className="mt-5 flex items-center justify-center gap-3">
+        {[1, 2, 3].map((n) => {
+          const earned = n <= result.stars;
+          return (
+            <Star
+              key={n}
+              className={`h-11 w-11 ${earned ? 'anim-star-pop' : ''}`}
+              style={{
+                animationDelay: `${n * 90}ms`,
+                color: earned ? theme.gold : theme.surfaceBorder,
+                fill: earned ? theme.gold : 'transparent',
+              }}
+            />
+          );
+        })}
+      </div>
+
+      {/* Stats Grid */}
+      <div
+        className="mt-6 grid grid-cols-3 gap-2 rounded-2xl p-3.5"
+        style={{ backgroundColor: theme.cellBg }}
+      >
+        <div>
+          <div className="text-[11px] font-medium" style={{ color: theme.textSecondary }}>
+            Time
+          </div>
+          <div className="font-mono-num mt-0.5 text-base font-bold">
+            {formatTime(result.timeSec)}
+          </div>
+        </div>
+        <div>
+          <div className="text-[11px] font-medium" style={{ color: theme.textSecondary }}>
+            Moves
+          </div>
+          <div className="font-mono-num mt-0.5 text-base font-bold">{result.moves}</div>
+        </div>
+        <div>
+          <div className="text-[11px] font-medium" style={{ color: theme.textSecondary }}>
+            {result.isNewBest ? 'New Best' : 'Score'}
+          </div>
+          <div
+            className="font-mono-num mt-0.5 text-base font-bold"
+            style={{ color: result.isNewBest ? theme.success : theme.textPrimary }}
+          >
+            {result.score}
+          </div>
+        </div>
+      </div>
+
+      {/* Coins Earned */}
+      <div className="mt-4 flex items-center justify-center gap-2 text-sm font-bold">
+        <Coins className="h-4 w-4" style={{ color: theme.gold }} />
+        <span className="font-mono-num">+{result.coinsEarned} coins</span>
+        {result.firstClearBonus > 0 && (
+          <span className="text-xs font-medium" style={{ color: theme.textSecondary }}>
+            (includes +{result.firstClearBonus} first clear)
+          </span>
+        )}
+      </div>
+
+      {/* Actions */}
+      <div className="mt-6 flex flex-col gap-2.5">
+        {hasNext ? (
+          <button
+            type="button"
+            onClick={onNext}
+            className="flex h-13 w-full items-center justify-center gap-2 rounded-2xl text-base font-bold cursor-pointer active:scale-[0.98]"
+            style={{ backgroundColor: theme.accent, color: theme.accentText }}
+          >
+            <span>Next Level</span>
+            <ArrowRight className="h-5 w-5" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onLevels}
+            className="flex h-13 w-full items-center justify-center gap-2 rounded-2xl text-base font-bold cursor-pointer active:scale-[0.98]"
+            style={{ backgroundColor: theme.accent, color: theme.accentText }}
+          >
+            <Grid2x2 className="h-5 w-5" />
+            <span>All 100 Complete!</span>
+          </button>
+        )}
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={onReplay}
+            className="flex h-11 items-center justify-center gap-1.5 rounded-xl text-sm font-semibold cursor-pointer"
+            style={{
+              backgroundColor: theme.cellBg,
+              border: `1px solid ${theme.surfaceBorder}`,
+            }}
+          >
+            <RotateCcw className="h-4 w-4" />
+            Replay
+          </button>
+          <button
+            type="button"
+            onClick={onLevels}
+            className="flex h-11 items-center justify-center gap-1.5 rounded-xl text-sm font-semibold cursor-pointer"
+            style={{
+              backgroundColor: theme.cellBg,
+              border: `1px solid ${theme.surfaceBorder}`,
+            }}
+          >
+            <Grid2x2 className="h-4 w-4" />
+            Levels
+          </button>
+        </div>
+      </div>
+    </div>
+  </ModalBackdrop>
+);
+
+/* -------------------- Game Over Modal -------------------- */
+export const GameOverModal: React.FC<{
+  theme: ThemePalette;
+  coins: number;
+  reviveCost: number;
+  onRetry: () => void;
+  onRevive: () => void;
+  onLevels: () => void;
+}> = ({ theme, coins, reviveCost, onRetry, onRevive, onLevels }) => {
+  const canRevive = coins >= reviveCost;
+  return (
+    <ModalBackdrop>
+      <div
+        className="anim-modal w-full max-w-xs rounded-3xl p-6 text-center shadow-2xl"
+        style={{
+          backgroundColor: theme.surfaceBg,
+          border: `1px solid ${theme.surfaceBorder}`,
+          color: theme.textPrimary,
+        }}
+      >
+        <div
+          className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl"
+          style={{ backgroundColor: `${theme.danger}1A`, color: theme.danger }}
+        >
+          <Heart className="h-7 w-7" />
+        </div>
+        <h2 className="font-display mt-4 text-2xl font-extrabold">Out of Hearts</h2>
+        <p className="mt-1.5 text-sm" style={{ color: theme.textSecondary }}>
+          Three blocked taps ended this attempt. Keep your board and add a heart, or try fresh.
+        </p>
+
+        <div className="mt-6 flex flex-col gap-2.5">
+          <button
+            type="button"
+            disabled={!canRevive}
+            onClick={onRevive}
+            className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-sm font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed active:scale-[0.98]"
+            style={{ backgroundColor: theme.gold, color: '#FFFFFF' }}
+          >
+            <Heart className="h-4 w-4 fill-current" />
+            <span>+1 Heart</span>
+            <span className="font-mono-num text-xs opacity-90">({reviveCost} coins)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onRetry}
+            className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-sm font-bold cursor-pointer active:scale-[0.98]"
+            style={{ backgroundColor: theme.accent, color: theme.accentText }}
+          >
+            <RotateCcw className="h-4 w-4" />
+            Retry Level
+          </button>
+
+          <button
+            type="button"
+            onClick={onLevels}
+            className="flex h-11 w-full items-center justify-center gap-2 rounded-2xl text-sm font-medium cursor-pointer"
+            style={{ color: theme.textSecondary }}
+          >
+            <Grid2x2 className="h-4 w-4" />
+            Back to Levels
+          </button>
+        </div>
+      </div>
+    </ModalBackdrop>
+  );
+};
+
+/* -------------------- Daily Reward Modal -------------------- */
+export const DailyRewardModal: React.FC<{
+  theme: ThemePalette;
+  canClaim: boolean;
+  currentDay: number; // 1..7 next or claimed day
+  streak: number;
+  onClaim: () => void;
+  onClose: () => void;
+}> = ({ theme, canClaim, currentDay, streak, onClaim, onClose }) => (
+  <ModalBackdrop onClose={onClose}>
+    <div
+      className="anim-modal w-full max-w-sm rounded-3xl p-6 shadow-2xl"
+      style={{
+        backgroundColor: theme.surfaceBg,
+        border: `1px solid ${theme.surfaceBorder}`,
+        color: theme.textPrimary,
+      }}
+    >
+      <div className="flex items-start justify-between">
+        <div>
+          <h2 className="font-display text-2xl font-extrabold">Daily Reward</h2>
+          <p className="text-xs" style={{ color: theme.textSecondary }}>
+            Visit daily to build your 7-day bonus streak.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="flex h-9 w-9 items-center justify-center rounded-xl cursor-pointer"
+          style={{ backgroundColor: theme.cellBg, color: theme.textSecondary }}
+          aria-label="Close"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="mt-5 grid grid-cols-4 gap-2">
+        {DAILY_REWARDS.map((amount, idx) => {
+          const day = idx + 1;
+          const isClaimed = canClaim ? day < currentDay : day <= streak;
+          const isToday = canClaim && day === currentDay;
+          return (
+            <div
+              key={day}
+              className={`flex flex-col items-center justify-center rounded-2xl p-2.5 text-center ${
+                day === 7 ? 'col-span-2' : ''
+              }`}
+              style={{
+                backgroundColor: isToday ? `${theme.gold}20` : theme.cellBg,
+                border: `1.5px solid ${
+                  isToday ? theme.gold : isClaimed ? `${theme.success}66` : theme.cellBorder
+                }`,
+                opacity: isClaimed ? 0.65 : 1,
+              }}
+            >
+              <span className="text-[11px] font-medium" style={{ color: theme.textSecondary }}>
+                Day {day}
+              </span>
+              <div className="mt-1 flex items-center gap-1 font-mono-num text-sm font-bold">
+                <Coins className="h-3.5 w-3.5" style={{ color: theme.gold }} />
+                <span>{amount}</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <button
+        type="button"
+        disabled={!canClaim}
+        onClick={onClaim}
+        className="mt-5 flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-sm font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98]"
+        style={{
+          backgroundColor: canClaim ? theme.gold : theme.surfaceBorder,
+          color: canClaim ? '#FFFFFF' : theme.textSecondary,
+        }}
+      >
+        <Gift className="h-4 w-4" />
+        <span>
+          {canClaim
+            ? `Claim +${DAILY_REWARDS[currentDay - 1] ?? 30} Coins`
+            : 'Come Back Tomorrow'}
+        </span>
+      </button>
+    </div>
+  </ModalBackdrop>
+);
+
+/* -------------------- How To Play Modal -------------------- */
+export const HowToPlayModal: React.FC<{
+  theme: ThemePalette;
+  onClose: () => void;
+}> = ({ theme, onClose }) => (
+  <ModalBackdrop onClose={onClose}>
+    <div
+      className="anim-modal w-full max-w-sm rounded-3xl p-6 shadow-2xl"
+      style={{
+        backgroundColor: theme.surfaceBg,
+        border: `1px solid ${theme.surfaceBorder}`,
+        color: theme.textPrimary,
+      }}
+    >
+      <div className="flex items-start justify-between">
+        <h2 className="font-display text-2xl font-extrabold">How to Play</h2>
+        <button
+          type="button"
+          onClick={onClose}
+          className="flex h-9 w-9 items-center justify-center rounded-xl cursor-pointer"
+          style={{ backgroundColor: theme.cellBg, color: theme.textSecondary }}
+          aria-label="Close"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="mt-5 space-y-4">
+        <div className="flex items-center gap-3.5">
+          <div
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl"
+            style={{ backgroundColor: theme.arrows[Direction.Right].fill }}
+          >
+            <ArrowGlyph dir={Direction.Right} color={theme.arrows[Direction.Right].icon} size="60%" />
+          </div>
+          <p className="text-sm leading-snug">
+            <strong>Tap an arrow</strong> to launch it in the direction it points.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3.5">
+          <div
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl"
+            style={{ backgroundColor: theme.arrows[Direction.Up].fill }}
+          >
+            <ArrowGlyph dir={Direction.Up} color={theme.arrows[Direction.Up].icon} size="60%" />
+          </div>
+          <p className="text-sm leading-snug">
+            <strong>Clear path = Escape!</strong> If another arrow blocks its line, it stays put and highlights the blocker.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3.5">
+          <div
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl"
+            style={{ backgroundColor: theme.accentSoft, color: theme.accent }}
+          >
+            <Star className="h-6 w-6 fill-current" style={{ color: theme.gold }} />
+          </div>
+          <p className="text-sm leading-snug">
+            <strong>Clear every arrow</strong> with zero mistakes and a fast time to earn 3 stars and bonus coins.
+          </p>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        onClick={onClose}
+        className="mt-6 h-12 w-full rounded-2xl text-sm font-bold cursor-pointer active:scale-[0.98]"
+        style={{ backgroundColor: theme.accent, color: theme.accentText }}
+      >
+        Got It
+      </button>
+    </div>
+  </ModalBackdrop>
+);
