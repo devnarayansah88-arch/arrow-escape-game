@@ -2,14 +2,11 @@
 const BUILD_VERSION = '__BUILD_VERSION__';
 const STATIC_CACHE = `arrow-escape-static-${BUILD_VERSION}`;
 const RUNTIME_CACHE = `arrow-escape-runtime-${BUILD_VERSION}`;
-const FONT_CACHE = 'arrow-escape-fonts-v1';
-
 const MAX_RUNTIME_ENTRIES = 60;
-const MAX_FONT_ENTRIES = 20;
 
+// All core precache URLs resolve directly with HTTP 200 (no redirects) on Cloudflare Pages.
 const CORE_PRECACHE = [
   '/',
-  '/offline.html',
   '/manifest.webmanifest',
   '/icon.svg',
   '/icons/icon-192x192.png',
@@ -19,26 +16,41 @@ const CORE_PRECACHE = [
   '/icons/apple-touch-icon.png',
 ];
 
-// Vite injects exact hashed /assets/*.js and /assets/*.css paths at build time.
-const BUILD_ASSETS = __PRECACHE_ASSETS__;
+// Vite injects exact hashed /assets/*.js and /assets/*.css paths during `npm run build`.
+// Keeping a valid array literal here ensures public/sw.js is valid JS even before build.
+const BUILD_ASSETS = /* __PRECACHE_ASSETS__ */ [];
 
-const PRECACHE_URLS = Array.from(
-  new Set([...CORE_PRECACHE, ...(Array.isArray(BUILD_ASSETS) ? BUILD_ASSETS : [])])
-);
+const PRECACHE_URLS = Array.from(new Set([...CORE_PRECACHE, ...BUILD_ASSETS]));
 
-function isCacheableResponse(response, allowCors = false) {
+const OFFLINE_FALLBACK_HTML = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#EEF2F7" />
+    <title>Offline – Arrow Escape</title>
+    <style>
+      body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#EEF2F7;color:#132033;font-family:system-ui,-apple-system,sans-serif;text-align:center}
+      .card{max-width:340px;width:100%;background:#fff;border:1px solid #D4DCE7;border-radius:24px;padding:32px 24px}
+      h1{margin:0 0 8px;font-size:22px}
+      p{margin:0 0 20px;font-size:14px;line-height:1.5;color:#5B6B82}
+      button{width:100%;height:46px;border:0;border-radius:14px;background:#1D4ED8;color:#fff;font-size:15px;font-weight:700;cursor:pointer}
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>You are offline</h1>
+      <p>Reconnect to the internet and tap below to return to Arrow Escape.</p>
+      <button type="button" onclick="window.location.href='/'">Try Again</button>
+    </main>
+  </body>
+</html>`;
+
+function isCacheableResponse(response) {
   if (!response || response.status !== 200) return false;
-  if (response.type === 'opaque' || response.type === 'error') return false;
-  if (allowCors) {
-    return response.type === 'basic' || response.type === 'cors';
-  }
   return response.type === 'basic';
 }
 
-/**
- * Strips the `redirected` flag so Cloudflare Pages responses (e.g. clean URL
- * redirects) never trigger Chromium's Service Worker navigation redirect error.
- */
 async function normalizeResponse(response) {
   if (!response.redirected) return response;
   const body = await response.clone().arrayBuffer();
@@ -69,7 +81,7 @@ async function precacheOne(cache, url) {
       await cache.put(url, clean);
     }
   } catch {
-    // Allow install to succeed even if one non-critical asset is temporarily unreachable
+    // Allow install to finish even if a single non-critical request fails temporarily
   }
 }
 
@@ -78,16 +90,13 @@ self.addEventListener('install', (event) => {
     (async () => {
       const cache = await caches.open(STATIC_CACHE);
       await Promise.all(PRECACHE_URLS.map((url) => precacheOne(cache, url)));
-      // Activate smoothly when no older worker controls pages, or let client trigger SKIP_WAITING
-      if (!self.registration.active) {
-        await self.skipWaiting();
-      }
+      await self.skipWaiting();
     })()
   );
 });
 
 self.addEventListener('activate', (event) => {
-  const validCaches = new Set([STATIC_CACHE, RUNTIME_CACHE, FONT_CACHE]);
+  const validCaches = new Set([STATIC_CACHE, RUNTIME_CACHE]);
   event.waitUntil(
     (async () => {
       const keys = await caches.keys();
@@ -95,7 +104,6 @@ self.addEventListener('activate', (event) => {
         keys.filter((key) => !validCaches.has(key)).map((key) => caches.delete(key))
       );
       await trimCache(RUNTIME_CACHE, MAX_RUNTIME_ENTRIES);
-      await trimCache(FONT_CACHE, MAX_FONT_ENTRIES);
       await self.clients.claim();
     })()
   );
@@ -118,43 +126,17 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Only handle http(s) requests
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return;
 
-  // Never intercept service worker script itself or .well-known TWA verification files
-  if (
-    url.origin === self.location.origin &&
-    (url.pathname === '/sw.js' || url.pathname.startsWith('/.well-known/'))
-  ) {
-    return;
-  }
-
-  // Google Fonts: Cache First with strict non-opaque check and bounded cache
-  if (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com') {
-    event.respondWith(
-      (async () => {
-        const cached = await caches.match(request);
-        if (cached) return cached;
-        try {
-          const response = await fetch(request);
-          if (isCacheableResponse(response, true)) {
-            const cache = await caches.open(FONT_CACHE);
-            await cache.put(request, response.clone());
-            trimCache(FONT_CACHE, MAX_FONT_ENTRIES).catch(() => {});
-          }
-          return response;
-        } catch {
-          return new Response('', { status: 503, statusText: 'Offline' });
-        }
-      })()
-    );
-    return;
-  }
-
-  // Ignore other cross-origin requests
+  // Skip all cross-origin requests (never cache third-party or opaque responses)
   if (url.origin !== self.location.origin) return;
 
-  // HTML Navigation: Network First -> cached app shell '/' -> branded '/offline.html'
+  // Never intercept the Service Worker script or TWA verification files
+  if (url.pathname === '/sw.js' || url.pathname.startsWith('/.well-known/')) {
+    return;
+  }
+
+  // HTML navigation requests: Network First -> cached app shell '/' -> inline offline fallback
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
@@ -171,11 +153,9 @@ self.addEventListener('fetch', (event) => {
           const staticCache = await caches.open(STATIC_CACHE);
           const cachedShell = await staticCache.match('/');
           if (cachedShell) return cachedShell;
-          const offlineFallback = await staticCache.match('/offline.html');
-          if (offlineFallback) return offlineFallback;
-          return new Response('You are offline. Please reconnect to play Arrow Escape.', {
-            status: 503,
-            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          return new Response(OFFLINE_FALLBACK_HTML, {
+            status: 200,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
           });
         }
       })()
@@ -183,13 +163,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Manifest: Stale-While-Revalidate so updates propagate without breaking offline installability
+  // Web App Manifest: Stale-While-Revalidate
   if (url.pathname === '/manifest.webmanifest') {
     event.respondWith(
       (async () => {
         const staticCache = await caches.open(STATIC_CACHE);
         const cached = await staticCache.match(request);
-        const fetchPromise = fetch(request)
+        const networkPromise = fetch(request)
           .then(async (res) => {
             if (isCacheableResponse(res)) {
               const clean = await normalizeResponse(res);
@@ -200,21 +180,20 @@ self.addEventListener('fetch', (event) => {
           })
           .catch(() => null);
         if (cached) {
-          event.waitUntil(fetchPromise);
+          event.waitUntil(networkPromise);
           return cached;
         }
-        return (await fetchPromise) || new Response('', { status: 503, statusText: 'Offline' });
+        return (await networkPromise) || new Response('', { status: 503, statusText: 'Offline' });
       })()
     );
     return;
   }
 
-  // Static versioned bundles (/assets/*) and icons: Cache First
+  // Hashed Vite bundles (/assets/*) and static icons: Cache First
   if (
     url.pathname.startsWith('/assets/') ||
     url.pathname.startsWith('/icons/') ||
-    url.pathname === '/icon.svg' ||
-    url.pathname === '/offline.html'
+    url.pathname === '/icon.svg'
   ) {
     event.respondWith(
       (async () => {
@@ -240,6 +219,5 @@ self.addEventListener('fetch', (event) => {
         }
       })()
     );
-    return;
   }
 });

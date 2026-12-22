@@ -4,24 +4,41 @@ import './index.css';
 
 createRoot(document.getElementById('root')!).render(<App />);
 
-function registerServiceWorker() {
-  navigator.serviceWorker
-    .register('/sw.js', { scope: '/', updateViaCache: 'none' })
-    .then((registration) => {
-      // Check for updates gracefully without interrupting active gameplay
-      registration.update().catch(() => {});
+let swRegistrationStarted = false;
 
-      const notifyWaiting = (worker: ServiceWorker | null) => {
-        if (!worker) return;
-        // Let the updated worker take over safely when the user next reloads
-        // or immediately when no controller is present yet (first install).
-        if (!navigator.serviceWorker.controller) {
+function isAllowedOriginForSW(): boolean {
+  const { protocol, hostname } = window.location;
+  const isLocalhost =
+    hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+  return protocol === 'https:' || isLocalhost;
+}
+
+function registerServiceWorker() {
+  if (swRegistrationStarted) return;
+  if (!('serviceWorker' in navigator)) return;
+  if (!isAllowedOriginForSW()) return;
+
+  swRegistrationStarted = true;
+
+  navigator.serviceWorker
+    .getRegistration('/')
+    .then((existing) => {
+      if (existing && existing.active?.scriptURL.endsWith('/sw.js')) {
+        return existing;
+      }
+      return navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    })
+    .then((registration) => {
+      if (!registration) return;
+
+      const activateWaiting = (worker: ServiceWorker | null) => {
+        if (worker && !navigator.serviceWorker.controller) {
           worker.postMessage({ type: 'SKIP_WAITING' });
         }
       };
 
       if (registration.waiting) {
-        notifyWaiting(registration.waiting);
+        activateWaiting(registration.waiting);
       }
 
       registration.addEventListener('updatefound', () => {
@@ -29,22 +46,18 @@ function registerServiceWorker() {
         if (!installing) return;
         installing.addEventListener('statechange', () => {
           if (installing.state === 'installed' && registration.waiting) {
-            notifyWaiting(registration.waiting);
+            activateWaiting(registration.waiting);
           }
         });
       });
     })
     .catch((err) => {
-      // Keep failures visible in console for debugging without breaking the game
+      swRegistrationStarted = false;
       console.warn('Service worker registration failed:', err);
     });
 }
 
-// Register root-scoped offline service worker in production builds
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  if (document.readyState === 'complete') {
-    registerServiceWorker();
-  } else {
-    window.addEventListener('load', registerServiceWorker, { once: true });
-  }
+// Register immediately on boot in production so external font loads cannot delay detection.
+if (import.meta.env.PROD) {
+  registerServiceWorker();
 }

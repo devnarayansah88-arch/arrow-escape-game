@@ -61,7 +61,7 @@ export default defineConfig(() => {
           const rawSw = fs.readFileSync(swPath, 'utf8');
           const injected = rawSw
             .replace("'__BUILD_VERSION__'", JSON.stringify(buildVersion))
-            .replace('__PRECACHE_ASSETS__', JSON.stringify(assetUrls));
+            .replace('/* __PRECACHE_ASSETS__ */ []', JSON.stringify(assetUrls));
           fs.writeFileSync(swPath, injected, 'utf8');
         },
       },
