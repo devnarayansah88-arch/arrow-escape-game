@@ -27,6 +27,44 @@ export default defineConfig(() => {
           }
         },
       },
+      // Injects hashed JS/CSS bundle URLs and a deterministic build version
+      // into dist/sw.js so the app shell launches reliably offline after first load.
+      {
+        name: 'inject-sw-precache',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const distDir = path.resolve(__dirname, 'dist');
+          const swPath = path.resolve(distDir, 'sw.js');
+          const assetsDir = path.resolve(distDir, 'assets');
+          if (!fs.existsSync(swPath)) {
+            return;
+          }
+          const assetUrls: string[] = [];
+          if (fs.existsSync(assetsDir)) {
+            for (const entry of fs.readdirSync(assetsDir).sort()) {
+              if (/\.(js|css|woff2?|png|svg)$/i.test(entry)) {
+                assetUrls.push(`/assets/${entry}`);
+              }
+            }
+          }
+          // Simple deterministic version hash from sorted hashed asset filenames
+          let hash = 2166136261;
+          const seed = assetUrls.join('|') || 'static';
+          for (let i = 0; i < seed.length; i++) {
+            hash ^= seed.charCodeAt(i);
+            hash = Math.imul(hash, 16777619);
+          }
+          const buildVersion = (hash >>> 0).toString(36);
+          const rawSw = fs.readFileSync(swPath, 'utf8');
+          const injected = rawSw
+            .replace("'__BUILD_VERSION__'", JSON.stringify(buildVersion))
+            .replace('__PRECACHE_ASSETS__', JSON.stringify(assetUrls));
+          fs.writeFileSync(swPath, injected, 'utf8');
+        },
+      },
     ],
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.

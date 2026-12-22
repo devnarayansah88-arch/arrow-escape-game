@@ -1,20 +1,42 @@
 {
   "id": "/",
   "name": "Arrow Escape – Mind Challenge",
-  "short_name": "ArrowEscape",
-  "description": "Tap directional arrows in the right order to clear 100 verified logic puzzles offline.",
+  "short_name": "Arrow Escape",
+  "description": "Tap directional arrows in the right order to clear 100 verified logic puzzles across 4x4 to 10x10 grids. Play offline with themes, hints, and daily rewards.",
+  "lang": "en",
+  "dir": "ltr",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
   "theme_color": "#EEF2F7",
   "background_color": "#EEF2F7",
+  "categories": ["games", "entertainment"],
+  "prefer_related_applications": false,
   "icons": [
     {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
+      "src": "/icons/icon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
       "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/maskable-icon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icons/maskable-icon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }
