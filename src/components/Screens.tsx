@@ -205,11 +205,11 @@ export const MainMenuScreen: React.FC<MainMenuProps> = ({
         </div>
       </header>
 
-      {/* Main Content (balanced 2-column on desktop, stacked thumb-first on mobile) */}
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col items-center justify-center gap-10 px-5 pb-10 pt-2 lg:flex-row lg:gap-16">
+      {/* Main Content (balanced 2-column on 800x450 iframe/desktop, stacked thumb-first on mobile portrait) */}
+      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col items-center justify-center gap-8 px-5 pb-8 pt-2 md:flex-row md:gap-10 lg:gap-16 [@media(max-height:500px)]:gap-6 [@media(max-height:500px)]:pb-4 [@media(max-height:500px)]:pt-0">
         {/* Left / Top Identity */}
-        <section className="flex w-full max-w-md flex-col items-center text-center lg:items-start lg:text-left">
-          <div className="mb-6 flex items-center gap-4">
+        <section className="flex w-full max-w-md flex-col items-center text-center md:items-start md:text-left">
+          <div className="mb-5 flex items-center gap-4 [@media(max-height:500px)]:mb-3">
             <BrandMark theme={theme} size="md" />
             <div className="text-left">
               <p
@@ -218,21 +218,21 @@ export const MainMenuScreen: React.FC<MainMenuProps> = ({
               >
                 Logic Puzzle
               </p>
-              <h1 className="font-display text-4xl font-extrabold leading-tight tracking-tight sm:text-5xl">
+              <h1 className="font-display text-4xl font-extrabold leading-tight tracking-tight sm:text-5xl [@media(max-height:500px)]:text-3xl">
                 Arrow Escape
               </h1>
             </div>
           </div>
 
           <p
-            className="max-w-sm text-base leading-relaxed"
+            className="max-w-sm text-base leading-relaxed [@media(max-height:500px)]:text-sm [@media(max-height:500px)]:leading-snug"
             style={{ color: theme.textSecondary }}
           >
             Tap arrows with a clear path to slide them off the grid. Unblock chains across 100 verified levels from 4×4 to 10×10.
           </p>
 
           <div
-            className="mt-6 flex w-full items-center justify-center gap-5 text-xs font-medium lg:justify-start"
+            className="mt-5 flex w-full items-center justify-center gap-5 text-xs font-medium md:justify-start [@media(max-height:500px)]:mt-3"
             style={{ color: theme.textSecondary }}
           >
             <span className="font-mono-num">{completedCount}/100 cleared</span>
@@ -241,11 +241,11 @@ export const MainMenuScreen: React.FC<MainMenuProps> = ({
           </div>
 
           {/* Primary Play Action */}
-          <div className="mt-8 w-full">
+          <div className="mt-7 w-full [@media(max-height:500px)]:mt-4">
             <button
               type="button"
               onClick={() => onPlay(continueLevel)}
-              className="flex h-14 w-full items-center justify-center gap-3 rounded-2xl px-6 text-base font-bold cursor-pointer transition-transform active:scale-[0.98]"
+              className="flex h-14 w-full items-center justify-center gap-3 rounded-2xl px-6 text-base font-bold cursor-pointer transition-transform active:scale-[0.98] [@media(max-height:500px)]:h-12"
               style={{
                 backgroundColor: theme.accent,
                 color: theme.accentText,
@@ -267,11 +267,11 @@ export const MainMenuScreen: React.FC<MainMenuProps> = ({
 
         {/* Right / Bottom Navigation Grid */}
         <section className="w-full max-w-md">
-          <div className="grid grid-cols-2 gap-3.5">
+          <div className="grid grid-cols-2 gap-3.5 [@media(max-height:500px)]:gap-2.5">
             <button
               type="button"
               onClick={onOpenLevels}
-              className="flex min-h-[112px] flex-col items-start justify-between rounded-2xl p-4 text-left cursor-pointer transition-transform active:scale-[0.98]"
+              className="flex min-h-[112px] flex-col items-start justify-between rounded-2xl p-4 text-left cursor-pointer transition-transform active:scale-[0.98] [@media(max-height:500px)]:min-h-[88px] [@media(max-height:500px)]:p-3"
               style={{
                 backgroundColor: theme.surfaceBg,
                 border: `1px solid ${theme.surfaceBorder}`,
@@ -294,7 +294,7 @@ export const MainMenuScreen: React.FC<MainMenuProps> = ({
             <button
               type="button"
               onClick={onOpenThemes}
-              className="flex min-h-[112px] flex-col items-start justify-between rounded-2xl p-4 text-left cursor-pointer transition-transform active:scale-[0.98]"
+              className="flex min-h-[112px] flex-col items-start justify-between rounded-2xl p-4 text-left cursor-pointer transition-transform active:scale-[0.98] [@media(max-height:500px)]:min-h-[88px] [@media(max-height:500px)]:p-3"
               style={{
                 backgroundColor: theme.surfaceBg,
                 border: `1px solid ${theme.surfaceBorder}`,
@@ -317,7 +317,7 @@ export const MainMenuScreen: React.FC<MainMenuProps> = ({
             <button
               type="button"
               onClick={onOpenDaily}
-              className="relative flex min-h-[112px] flex-col items-start justify-between rounded-2xl p-4 text-left cursor-pointer transition-transform active:scale-[0.98]"
+              className="relative flex min-h-[112px] flex-col items-start justify-between rounded-2xl p-4 text-left cursor-pointer transition-transform active:scale-[0.98] [@media(max-height:500px)]:min-h-[88px] [@media(max-height:500px)]:p-3"
               style={{
                 backgroundColor: theme.surfaceBg,
                 border: `1px solid ${dailyReady ? theme.gold : theme.surfaceBorder}`,
@@ -346,7 +346,7 @@ export const MainMenuScreen: React.FC<MainMenuProps> = ({
             <button
               type="button"
               onClick={onOpenHowTo}
-              className="flex min-h-[112px] flex-col items-start justify-between rounded-2xl p-4 text-left cursor-pointer transition-transform active:scale-[0.98]"
+              className="flex min-h-[112px] flex-col items-start justify-between rounded-2xl p-4 text-left cursor-pointer transition-transform active:scale-[0.98] [@media(max-height:500px)]:min-h-[88px] [@media(max-height:500px)]:p-3"
               style={{
                 backgroundColor: theme.surfaceBg,
                 border: `1px solid ${theme.surfaceBorder}`,

@@ -7,6 +7,7 @@ class GameAudioEngine {
   private sfxEnabled = true;
   private musicEnabled = false;
   private hapticsEnabled = true;
+  private forceMuted = false;
   private musicTimer: number | null = null;
   private musicStep = 0;
 
@@ -28,6 +29,10 @@ class GameAudioEngine {
     this.hapticsEnabled = opts.hapticsEnabled;
     const prevMusic = this.musicEnabled;
     this.musicEnabled = opts.musicEnabled;
+    if (this.forceMuted) {
+      this.stopMusic();
+      return;
+    }
     if (opts.musicEnabled && !prevMusic) {
       this.startMusic();
     } else if (!opts.musicEnabled && prevMusic) {
@@ -35,7 +40,18 @@ class GameAudioEngine {
     }
   }
 
+  setForceMuted(muted: boolean): void {
+    if (this.forceMuted === muted) return;
+    this.forceMuted = muted;
+    if (muted) {
+      this.stopMusic();
+    } else if (this.musicEnabled) {
+      this.startMusic();
+    }
+  }
+
   unlock(): void {
+    if (this.forceMuted) return;
     this.ensureContext();
     if (this.musicEnabled && this.musicTimer === null) {
       this.startMusic();
@@ -43,7 +59,7 @@ class GameAudioEngine {
   }
 
   vibrate(pattern: number | number[]): void {
-    if (!this.hapticsEnabled) return;
+    if (!this.hapticsEnabled || this.forceMuted) return;
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       try {
         navigator.vibrate(pattern);
@@ -61,7 +77,7 @@ class GameAudioEngine {
     endFreq?: number,
     delay = 0
   ): void {
-    if (!this.sfxEnabled) return;
+    if (!this.sfxEnabled || this.forceMuted) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
 
@@ -134,7 +150,7 @@ class GameAudioEngine {
   }
 
   startMusic(): void {
-    if (!this.musicEnabled || this.musicTimer !== null || typeof window === 'undefined') return;
+    if (!this.musicEnabled || this.forceMuted || this.musicTimer !== null || typeof window === 'undefined') return;
     // Gentle warm ambient pentatonic progression
     const pattern = [
       261.63, 329.63, 392.0, 493.88,
@@ -143,7 +159,7 @@ class GameAudioEngine {
       246.94, 293.66, 392.0, 493.88,
     ];
     const playStep = () => {
-      if (!this.musicEnabled) {
+      if (!this.musicEnabled || this.forceMuted) {
         this.stopMusic();
         return;
       }

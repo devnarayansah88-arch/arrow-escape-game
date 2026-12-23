@@ -29,6 +29,7 @@ import {
   ThemesScreen,
 } from './components/Screens';
 import { gameAudio } from './game/audio';
+import { crazyGames } from './game/crazygames';
 import {
   checkArrowPath,
   createTilesFromLevel,
@@ -58,6 +59,8 @@ import {
 const MAX_HEARTS = 3;
 const HINT_COST = 25;
 const REVIVE_COST = 50;
+const REWARDED_COIN_BONUS = 25;
+const MIDGAME_LEVEL_INTERVAL = 3;
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -106,6 +109,11 @@ export default function App() {
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
 
+  // CrazyGames SDK state
+  const [platformMuted, setPlatformMuted] = useState<boolean>(() => crazyGames.isPlatformMuted());
+  const [adBusy, setAdBusy] = useState<boolean>(false);
+  const [levelBonusClaimed, setLevelBonusClaimed] = useState<boolean>(false);
+
   const particlesRef = useRef<ParticleHandle | null>(null);
   const blockedTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -132,6 +140,49 @@ export default function App() {
       hapticsEnabled: save.settings.hapticsEnabled,
     });
   }, [save.settings.sfxEnabled, save.settings.musicEnabled, save.settings.hapticsEnabled]);
+
+  // Platform muteAudio (CrazyGames) and active ads take strict priority over user settings
+  useEffect(() => {
+    gameAudio.setForceMuted(platformMuted || adBusy);
+  }, [platformMuted, adBusy]);
+
+  // Initialize CrazyGames HTML5 SDK v3 safely (no-op if outside portal or disabled)
+  useEffect(() => {
+    let active = true;
+    crazyGames.loadingStart();
+    const unsubscribeMute = crazyGames.subscribeMuteAudio((muted) => {
+      if (active) setPlatformMuted(muted);
+    });
+    crazyGames.init().catch(() => {});
+    return () => {
+      active = false;
+      unsubscribeMute();
+      crazyGames.gameplayStop();
+      crazyGames.dispose();
+    };
+  }, []);
+
+  // Stop initial loading once splash transitions into interactive menu/game
+  useEffect(() => {
+    if (screen !== 'SPLASH') {
+      crazyGames.loadingStop();
+    }
+  }, [screen]);
+
+  // Track exact active gameplay start/stop events for CrazyGames
+  useEffect(() => {
+    const isPlaying =
+      screen === 'GAME' &&
+      overlay === 'NONE' &&
+      !adBusy &&
+      !showDailyModal &&
+      !showHowToModal;
+    if (isPlaying) {
+      crazyGames.gameplayStart();
+    } else {
+      crazyGames.gameplayStop();
+    }
+  }, [screen, overlay, adBusy, showDailyModal, showHowToModal]);
 
   // Sync mobile status bar theme color
   useEffect(() => {
@@ -173,16 +224,16 @@ export default function App() {
     };
   }, []);
 
-  // Active gameplay timer
+  // Active gameplay timer (pauses automatically on pause, modals, hidden tab, or ads)
   useEffect(() => {
-    if (screen !== 'GAME' || overlay !== 'NONE') return;
+    if (screen !== 'GAME' || overlay !== 'NONE' || adBusy || showDailyModal || showHowToModal) return;
     const interval = window.setInterval(() => {
       if (!document.hidden) {
         setElapsedSec((prev) => prev + 1);
       }
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [screen, overlay]);
+  }, [screen, overlay, adBusy, showDailyModal, showHowToModal]);
 
   // Clean up timers on unmount
   useEffect(() => {
@@ -221,6 +272,7 @@ export default function App() {
       setCombo(0);
       setBlockedEffect(null);
       setCompletionResult(null);
+      setLevelBonusClaimed(false);
       setOverlay('NONE');
 
       // Show a friendly starter hint on Level 1 if player hasn't seen tutorial yet
@@ -308,7 +360,7 @@ export default function App() {
 
   const handleTileTap = useCallback(
     (tile: ArrowTile, el: HTMLElement) => {
-      if (overlay !== 'NONE' || tile.removed || exitingIdsRef.current.has(tile.id)) return;
+      if (adBusy || overlay !== 'NONE' || tile.removed || exitingIdsRef.current.has(tile.id)) return;
       gameAudio.unlock();
 
       const rect = el.getBoundingClientRect();
@@ -408,12 +460,13 @@ export default function App() {
       theme.danger,
       save.tutorialSeen,
       save.settings.zenMode,
+      adBusy,
       handleLevelComplete,
     ]
   );
 
   const handleUndo = useCallback(() => {
-    if (overlay !== 'NONE' || undoStack.length === 0) return;
+    if (adBusy || overlay !== 'NONE' || undoStack.length === 0) return;
     gameAudio.unlock();
     gameAudio.playUndo();
     const last = undoStack[undoStack.length - 1];
@@ -424,10 +477,10 @@ export default function App() {
     setHintTileId(null);
     setBlockedEffect(null);
     setCombo(0);
-  }, [overlay, undoStack]);
+  }, [adBusy, overlay, undoStack]);
 
   const handleHint = useCallback(() => {
-    if (overlay !== 'NONE') return;
+    if (adBusy || overlay !== 'NONE') return;
     gameAudio.unlock();
     const best = findBestHint(tiles, level.size);
     if (!best) return;
@@ -455,7 +508,7 @@ export default function App() {
       gameAudio.playBlocked();
       showToast(`Need ${HINT_COST} coins for a hint`);
     }
-  }, [overlay, tiles, level.size, hintTileId, save.freeHints, save.coins, showToast]);
+  }, [adBusy, overlay, tiles, level.size, hintTileId, save.freeHints, save.coins, showToast]);
 
   const handleRevive = useCallback(() => {
     if (save.coins < REVIVE_COST) {
@@ -514,10 +567,77 @@ export default function App() {
     setInstallPrompt(null);
   }, [installPrompt]);
 
+  const handleNextLevelWithAd = useCallback(async () => {
+    const nextId = Math.min(TOTAL_LEVELS, level.id + 1);
+    const shouldTryMidgame =
+      level.id >= 2 && level.id % MIDGAME_LEVEL_INTERVAL === 0 && crazyGames.isAdSupported();
+
+    if (!shouldTryMidgame) {
+      startLevel(nextId);
+      return;
+    }
+
+    await crazyGames.requestAd('midgame', {
+      onStart: () => setAdBusy(true),
+      onEnd: () => {
+        setAdBusy(false);
+        startLevel(nextId);
+      },
+    });
+  }, [level.id, startLevel]);
+
+  const handleRewardedBonusCoins = useCallback(async () => {
+    if (adBusy || levelBonusClaimed) return;
+    const result = await crazyGames.requestAd('rewarded', {
+      onStart: () => setAdBusy(true),
+      onEnd: () => setAdBusy(false),
+    });
+    if (result === 'finished') {
+      gameAudio.playCoin();
+      particlesRef.current?.emitConfetti();
+      setSave((prev) => ({ ...prev, coins: prev.coins + REWARDED_COIN_BONUS }));
+      setLevelBonusClaimed(true);
+      showToast(`+${REWARDED_COIN_BONUS} bonus coins earned!`);
+    } else {
+      showToast('Ad unavailable right now. Please try again later.');
+    }
+  }, [adBusy, levelBonusClaimed, showToast]);
+
+  const handleRewardedRevive = useCallback(async () => {
+    if (adBusy) return;
+    const result = await crazyGames.requestAd('rewarded', {
+      onStart: () => setAdBusy(true),
+      onEnd: () => setAdBusy(false),
+    });
+    if (result === 'finished') {
+      gameAudio.playCoin();
+      setMaxHearts((h) => h + 1);
+      setOverlay('NONE');
+      showToast('+1 heart added!');
+    } else {
+      showToast('Ad unavailable right now. Please try again later.');
+    }
+  }, [adBusy, showToast]);
+
+  const handleRewardedHint = useCallback(async () => {
+    if (adBusy) return;
+    const result = await crazyGames.requestAd('rewarded', {
+      onStart: () => setAdBusy(true),
+      onEnd: () => setAdBusy(false),
+    });
+    if (result === 'finished') {
+      gameAudio.playHint();
+      setSave((prev) => ({ ...prev, freeHints: prev.freeHints + 1 }));
+      showToast('+1 free hint earned!');
+    } else {
+      showToast('Ad unavailable right now. Please try again later.');
+    }
+  }, [adBusy, showToast]);
+
   // Keyboard shortcuts for desktop comfort
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (screen !== 'GAME') return;
+      if (adBusy || screen !== 'GAME') return;
       if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
         if (overlay === 'NONE') setOverlay('PAUSED');
         else if (overlay === 'PAUSED') setOverlay('NONE');
@@ -534,7 +654,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [screen, overlay, levelId, handleUndo, handleHint, startLevel]);
+  }, [adBusy, screen, overlay, levelId, handleUndo, handleHint, startLevel]);
 
   const dailyReady = canClaimDaily(save);
   const dailyInfo = getNextDailyRewardInfo(save);
@@ -661,7 +781,7 @@ export default function App() {
           style={{ backgroundColor: theme.canvasBg, color: theme.textPrimary }}
         >
           {/* Top Compact HUD */}
-          <header className="pt-safe mx-auto w-full max-w-2xl px-4 py-3">
+          <header className="pt-safe mx-auto w-full max-w-2xl px-4 py-3 [@media(max-height:500px)]:py-1.5">
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -714,7 +834,7 @@ export default function App() {
 
             {/* Compact Status Strip */}
             <div
-              className="mt-3 flex items-center justify-between rounded-2xl px-4 py-2.5 text-xs font-semibold"
+              className="mt-3 flex items-center justify-between rounded-2xl px-4 py-2.5 text-xs font-semibold [@media(max-height:500px)]:mt-1.5 [@media(max-height:500px)]:py-1.5"
               style={{
                 backgroundColor: theme.surfaceBg,
                 border: `1px solid ${theme.surfaceBorder}`,
@@ -786,13 +906,13 @@ export default function App() {
           </main>
 
           {/* Bottom Thumb-Zone Control Dock */}
-          <footer className="pb-safe mx-auto w-full max-w-md px-4 pt-2">
+          <footer className="pb-safe mx-auto w-full max-w-md px-4 pt-2 [@media(max-height:500px)]:pt-1 [@media(max-height:500px)]:pb-1.5">
             <div className="grid grid-cols-5 gap-2">
               <button
                 type="button"
-                disabled={undoStack.length === 0 || overlay !== 'NONE'}
+                disabled={undoStack.length === 0 || overlay !== 'NONE' || adBusy}
                 onClick={handleUndo}
-                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
+                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed [@media(max-height:500px)]:h-12 [@media(max-height:500px)]:gap-0.5"
                 style={{
                   backgroundColor: theme.surfaceBg,
                   border: `1px solid ${theme.surfaceBorder}`,
@@ -805,7 +925,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleHint}
-                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95"
+                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95 [@media(max-height:500px)]:h-12 [@media(max-height:500px)]:gap-0.5"
                 style={{
                   backgroundColor: theme.surfaceBg,
                   border: `1px solid ${hintTileId ? theme.gold : theme.surfaceBorder}`,
@@ -823,7 +943,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => startLevel(level.id)}
-                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95"
+                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95 [@media(max-height:500px)]:h-12 [@media(max-height:500px)]:gap-0.5"
                 style={{
                   backgroundColor: theme.surfaceBg,
                   border: `1px solid ${theme.surfaceBorder}`,
@@ -835,19 +955,26 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => handleToggleSetting('sfxEnabled')}
-                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95"
+                onClick={() => {
+                  if (platformMuted) {
+                    showToast('Audio muted by platform setting');
+                  } else {
+                    handleToggleSetting('sfxEnabled');
+                  }
+                }}
+                aria-label={platformMuted ? 'Audio muted by platform' : save.settings.sfxEnabled ? 'Mute sound' : 'Unmute sound'}
+                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95 [@media(max-height:500px)]:h-12 [@media(max-height:500px)]:gap-0.5"
                 style={{
                   backgroundColor: theme.surfaceBg,
                   border: `1px solid ${theme.surfaceBorder}`,
                 }}
               >
-                {save.settings.sfxEnabled ? (
+                {save.settings.sfxEnabled && !platformMuted ? (
                   <Volume2 className="h-5 w-5" />
                 ) : (
                   <VolumeX className="h-5 w-5" style={{ color: theme.textSecondary }} />
                 )}
-                <span>{save.settings.sfxEnabled ? 'Sound' : 'Muted'}</span>
+                <span>{platformMuted ? 'Muted*' : save.settings.sfxEnabled ? 'Sound' : 'Muted'}</span>
               </button>
 
               <button
@@ -856,7 +983,7 @@ export default function App() {
                   gameAudio.playUi();
                   setOverlay('PAUSED');
                 }}
-                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95"
+                className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95 [@media(max-height:500px)]:h-12 [@media(max-height:500px)]:gap-0.5"
                 style={{
                   backgroundColor: theme.surfaceBg,
                   border: `1px solid ${theme.surfaceBorder}`,
@@ -875,6 +1002,8 @@ export default function App() {
         <PauseModal
           theme={theme}
           levelId={level.id}
+          adBusy={adBusy}
+          onWatchAdForHint={handleRewardedHint}
           onResume={() => {
             gameAudio.playUi();
             setOverlay('NONE');
@@ -899,7 +1028,10 @@ export default function App() {
           theme={theme}
           result={completionResult}
           hasNext={level.id < TOTAL_LEVELS}
-          onNext={() => startLevel(level.id + 1)}
+          adBusy={adBusy}
+          bonusClaimed={levelBonusClaimed}
+          onWatchAdBonus={handleRewardedBonusCoins}
+          onNext={handleNextLevelWithAd}
           onReplay={() => startLevel(level.id)}
           onLevels={() => {
             gameAudio.playUi();
@@ -914,6 +1046,8 @@ export default function App() {
           theme={theme}
           coins={save.coins}
           reviveCost={REVIVE_COST}
+          adBusy={adBusy}
+          onWatchAdRevive={handleRewardedRevive}
           onRetry={() => startLevel(level.id)}
           onRevive={handleRevive}
           onLevels={() => {
@@ -940,6 +1074,28 @@ export default function App() {
           theme={theme}
           onClose={() => setShowHowToModal(false)}
         />
+      )}
+
+      {/* Blocking overlay while an ad is actively playing/loading */}
+      {adBusy && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 backdrop-blur-xs"
+          aria-live="polite"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Advertisement in progress"
+        >
+          <div
+            className="rounded-2xl px-5 py-3 text-sm font-semibold shadow-xl"
+            style={{
+              backgroundColor: theme.surfaceBg,
+              color: theme.textPrimary,
+              border: `1px solid ${theme.surfaceBorder}`,
+            }}
+          >
+            Loading advertisement...
+          </div>
+        </div>
       )}
 
       {/* Lightweight Toast */}

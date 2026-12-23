@@ -6,10 +6,12 @@ import {
   Grid2x2,
   Heart,
   Home,
+  Lightbulb,
   Play,
   RotateCcw,
   Settings,
   Star,
+  Tv,
   X,
 } from 'lucide-react';
 import { DAILY_REWARDS } from '../game/storage';
@@ -41,11 +43,22 @@ const ModalBackdrop: React.FC<{
 export const PauseModal: React.FC<{
   theme: ThemePalette;
   levelId: number;
+  adBusy?: boolean;
+  onWatchAdForHint?: () => void;
   onResume: () => void;
   onRestart: () => void;
   onOpenSettings: () => void;
   onHome: () => void;
-}> = ({ theme, levelId, onResume, onRestart, onOpenSettings, onHome }) => (
+}> = ({
+  theme,
+  levelId,
+  adBusy = false,
+  onWatchAdForHint,
+  onResume,
+  onRestart,
+  onOpenSettings,
+  onHome,
+}) => (
   <ModalBackdrop onClose={onResume}>
     <div
       className="anim-modal w-full max-w-xs rounded-3xl p-6 text-center shadow-2xl"
@@ -85,6 +98,23 @@ export const PauseModal: React.FC<{
           Restart Level
         </button>
 
+        {onWatchAdForHint && (
+          <button
+            type="button"
+            disabled={adBusy}
+            onClick={onWatchAdForHint}
+            className="flex h-11 w-full items-center justify-center gap-2 rounded-2xl text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98]"
+            style={{
+              backgroundColor: `${theme.gold}20`,
+              color: theme.gold,
+              border: `1px solid ${theme.gold}55`,
+            }}
+          >
+            <Lightbulb className="h-4 w-4" />
+            <span>{adBusy ? 'Loading ad...' : 'Watch Ad (+1 Hint)'}</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onOpenSettings}
@@ -118,13 +148,26 @@ export const LevelCompleteModal: React.FC<{
   theme: ThemePalette;
   result: CompletionResult;
   hasNext: boolean;
+  adBusy?: boolean;
+  bonusClaimed?: boolean;
+  onWatchAdBonus?: () => void;
   onNext: () => void;
   onReplay: () => void;
   onLevels: () => void;
-}> = ({ theme, result, hasNext, onNext, onReplay, onLevels }) => (
+}> = ({
+  theme,
+  result,
+  hasNext,
+  adBusy = false,
+  bonusClaimed = false,
+  onWatchAdBonus,
+  onNext,
+  onReplay,
+  onLevels,
+}) => (
   <ModalBackdrop>
     <div
-      className="anim-modal w-full max-w-sm rounded-3xl p-6 text-center shadow-2xl"
+      className="anim-modal w-full max-w-sm rounded-3xl p-6 text-center shadow-2xl max-h-[92svh] overflow-y-auto [@media(max-height:500px)]:p-4"
       style={{
         backgroundColor: theme.surfaceBg,
         border: `1px solid ${theme.surfaceBorder}`,
@@ -200,26 +243,45 @@ export const LevelCompleteModal: React.FC<{
       </div>
 
       {/* Actions */}
-      <div className="mt-6 flex flex-col gap-2.5">
+      <div className="mt-5 flex flex-col gap-2.5 [@media(max-height:500px)]:mt-3 [@media(max-height:500px)]:gap-2">
         {hasNext ? (
           <button
             type="button"
+            disabled={adBusy}
             onClick={onNext}
-            className="flex h-13 w-full items-center justify-center gap-2 rounded-2xl text-base font-bold cursor-pointer active:scale-[0.98]"
+            className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-base font-bold cursor-pointer disabled:opacity-60 active:scale-[0.98]"
             style={{ backgroundColor: theme.accent, color: theme.accentText }}
           >
-            <span>Next Level</span>
+            <span>{adBusy ? 'Loading...' : 'Next Level'}</span>
             <ArrowRight className="h-5 w-5" />
           </button>
         ) : (
           <button
             type="button"
+            disabled={adBusy}
             onClick={onLevels}
-            className="flex h-13 w-full items-center justify-center gap-2 rounded-2xl text-base font-bold cursor-pointer active:scale-[0.98]"
+            className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-base font-bold cursor-pointer disabled:opacity-60 active:scale-[0.98]"
             style={{ backgroundColor: theme.accent, color: theme.accentText }}
           >
             <Grid2x2 className="h-5 w-5" />
             <span>All 100 Complete!</span>
+          </button>
+        )}
+
+        {onWatchAdBonus && !bonusClaimed && (
+          <button
+            type="button"
+            disabled={adBusy}
+            onClick={onWatchAdBonus}
+            className="flex h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98]"
+            style={{
+              backgroundColor: `${theme.gold}22`,
+              color: theme.gold,
+              border: `1px solid ${theme.gold}55`,
+            }}
+          >
+            <Tv className="h-4 w-4" />
+            <span>{adBusy ? 'Loading ad...' : 'Watch Ad (+25 Coins)'}</span>
           </button>
         )}
 
@@ -259,15 +321,26 @@ export const GameOverModal: React.FC<{
   theme: ThemePalette;
   coins: number;
   reviveCost: number;
+  adBusy?: boolean;
+  onWatchAdRevive?: () => void;
   onRetry: () => void;
   onRevive: () => void;
   onLevels: () => void;
-}> = ({ theme, coins, reviveCost, onRetry, onRevive, onLevels }) => {
+}> = ({
+  theme,
+  coins,
+  reviveCost,
+  adBusy = false,
+  onWatchAdRevive,
+  onRetry,
+  onRevive,
+  onLevels,
+}) => {
   const canRevive = coins >= reviveCost;
   return (
     <ModalBackdrop>
       <div
-        className="anim-modal w-full max-w-xs rounded-3xl p-6 text-center shadow-2xl"
+        className="anim-modal w-full max-w-xs rounded-3xl p-6 text-center shadow-2xl max-h-[92svh] overflow-y-auto [@media(max-height:500px)]:p-4"
         style={{
           backgroundColor: theme.surfaceBg,
           border: `1px solid ${theme.surfaceBorder}`,
@@ -285,10 +358,27 @@ export const GameOverModal: React.FC<{
           Three blocked taps ended this attempt. Keep your board and add a heart, or try fresh.
         </p>
 
-        <div className="mt-6 flex flex-col gap-2.5">
+        <div className="mt-5 flex flex-col gap-2.5 [@media(max-height:500px)]:mt-3 [@media(max-height:500px)]:gap-2">
+          {onWatchAdRevive && (
+            <button
+              type="button"
+              disabled={adBusy}
+              onClick={onWatchAdRevive}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-sm font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98]"
+              style={{
+                backgroundColor: `${theme.success}20`,
+                color: theme.success,
+                border: `1px solid ${theme.success}55`,
+              }}
+            >
+              <Tv className="h-4 w-4" />
+              <span>{adBusy ? 'Loading ad...' : 'Watch Ad (+1 Heart)'}</span>
+            </button>
+          )}
+
           <button
             type="button"
-            disabled={!canRevive}
+            disabled={!canRevive || adBusy}
             onClick={onRevive}
             className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-sm font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed active:scale-[0.98]"
             style={{ backgroundColor: theme.gold, color: '#FFFFFF' }}

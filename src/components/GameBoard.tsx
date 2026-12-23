@@ -62,7 +62,8 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     <div
       className="relative mx-auto w-full select-none"
       style={{
-        maxWidth: 'min(92vw, 480px, 60svh)',
+        maxWidth: 'min(90vw, 480px, calc(100svh - 178px))',
+        minWidth: 'min(220px, 86vw)',
         aspectRatio: '1 / 1',
       }}
     >
