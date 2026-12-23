@@ -343,8 +343,7 @@ export default function App() {
 
         // Interactive 2-step starter guide on Level 1 when tutorial hasn't been seen (or replayed)
         if (clamped === 1 && (forceTutorial || !save.tutorialSeen)) {
-          const starterTile =
-            freshTiles.find((t) => t.r === 0 && t.c === 2) ?? findBestHint(freshTiles, def.size);
+          const starterTile = findBestHint(freshTiles, def.size);
           setHintTileId(starterTile ? starterTile.id : null);
           setTutorialStep(0);
         } else {
@@ -586,9 +585,7 @@ export default function App() {
         // Advance interactive 2-step tutorial on Level 1
         if (level.id === 1 && tutorialStep < 2) {
           if (tutorialStep === 0) {
-            const unlockedTarget =
-              updatedTiles.find((t) => !t.removed && t.r === 1 && t.c === 2) ??
-              findBestHint(updatedTiles, level.size);
+            const unlockedTarget = findBestHint(updatedTiles, level.size);
             setTutorialStep(1);
             setHintTileId(unlockedTarget ? unlockedTarget.id : null);
           } else {

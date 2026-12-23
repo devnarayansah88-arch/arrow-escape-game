@@ -1,4 +1,5 @@
 import { ArrowTile, CellCoord, DifficultyTier, Direction, LevelDef } from './types';
+import { PROTOTYPE_LEVELS_1_TO_20 } from './prototypes/levels1to20';
 
 export const TOTAL_LEVELS = 100;
 
@@ -36,23 +37,18 @@ export function getLevelMeta(id: number): {
   rewardCoins: number;
   parTimeSec: number;
 } {
-  if (id <= 20) {
-    // Easy: 4x4 (1..12), 5x5 (13..20)
-    const size = id <= 12 ? 4 : 5;
-    const targetArrows =
-      id === 1
-        ? 6
-        : size === 4
-          ? Math.min(13, 6 + Math.floor((id - 1) * 0.65))
-          : Math.min(19, 12 + (id - 13));
-    return {
-      size,
-      tier: 'easy',
-      tierLabel: 'Easy',
-      targetArrows,
-      rewardCoins: 20 + Math.floor(id / 4) * 2,
-      parTimeSec: 25 + targetArrows * 2.5,
-    };
+  if (id >= 1 && id <= 20) {
+    const proto = PROTOTYPE_LEVELS_1_TO_20[id - 1]?.level;
+    if (proto) {
+      return {
+        size: proto.size,
+        tier: proto.tier,
+        tierLabel: proto.tierLabel,
+        targetArrows: proto.arrowCount,
+        rewardCoins: proto.rewardCoins,
+        parTimeSec: proto.parTimeSec,
+      };
+    }
   }
   if (id <= 45) {
     // Medium: 5x5 (21..32), 6x6 (33..45)
@@ -386,6 +382,19 @@ export function getLevel(id: number): LevelDef {
   if (cached) return cached;
 
   const meta = getLevelMeta(safeId);
+
+  if (safeId >= 1 && safeId <= 20) {
+    const proto = PROTOTYPE_LEVELS_1_TO_20[safeId - 1]?.level;
+    if (proto) {
+      const def: LevelDef = {
+        ...proto,
+        arrows: proto.arrows.map((a) => ({ ...a })),
+      };
+      levelCache.set(safeId, def);
+      return def;
+    }
+  }
+
   let arrows: Array<{ r: number; c: number; dir: Direction }>;
 
   if (safeId === 1) {

@@ -48,13 +48,16 @@ declare global {
 type MuteListener = (muted: boolean) => void;
 
 const SDK_WAIT_TIMEOUT_MS = 2500;
+const SDK_INIT_TIMEOUT_MS = 5000;
 const AD_SAFETY_TIMEOUT_MS = 45000;
 
 class CrazyGamesBridge {
   private initPromise: Promise<CrazyGamesEnv> | null = null;
   private initialized = false;
+  private sdkReady = false;
   private env: CrazyGamesEnv = 'unavailable';
   private gameplayActive = false;
+  private gameplayWanted = false;
   private loadingActive = false;
   private loadingWanted = false;
   private adInProgress = false;
@@ -100,29 +103,67 @@ class CrazyGamesBridge {
     });
   }
 
+  private isSDKReady(): boolean {
+    return (
+      this.sdkReady &&
+      (this.env === 'crazygames' || this.env === 'local') &&
+      Boolean(this.getSDK())
+    );
+  }
+
+  private attachSettingsListener(): void {
+    if (!this.isSDKReady() || this.settingsListener) return;
+    const sdk = this.getSDK();
+    if (typeof sdk?.game?.addSettingsChangeListener !== 'function') return;
+    this.settingsListener = (settings) => {
+      if (typeof settings?.muteAudio === 'boolean') {
+        this.setPlatformMuted(settings.muteAudio);
+      }
+    };
+    try {
+      sdk.game.addSettingsChangeListener(this.settingsListener);
+    } catch {
+      this.settingsListener = null;
+    }
+  }
+
   async init(): Promise<CrazyGamesEnv> {
-    if (this.initialized) return this.env;
+    if (this.initialized) {
+      if (this.isSDKReady()) this.attachSettingsListener();
+      return this.env;
+    }
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
       const sdk = await this.waitForSDKScript(SDK_WAIT_TIMEOUT_MS);
       if (!sdk || typeof sdk.init !== 'function') {
         this.env = 'unavailable';
+        this.sdkReady = false;
         this.initialized = true;
         return this.env;
       }
 
+      let timeoutId: number | undefined;
       try {
+        const rawInit = Promise.resolve().then(() => sdk.init());
+        // Prevent late unhandled rejection if our timeout wins the race
+        rawInit.catch(() => {});
         await Promise.race([
-          sdk.init(),
-          new Promise<never>((_, reject) =>
-            window.setTimeout(() => reject(new Error('SDK init timeout')), SDK_WAIT_TIMEOUT_MS)
-          ),
+          rawInit,
+          new Promise<never>((_, reject) => {
+            timeoutId = window.setTimeout(
+              () => reject(new Error('SDK init timeout')),
+              SDK_INIT_TIMEOUT_MS
+            );
+          }),
         ]);
       } catch {
         this.env = 'unavailable';
+        this.sdkReady = false;
         this.initialized = true;
         return this.env;
+      } finally {
+        if (timeoutId !== undefined) window.clearTimeout(timeoutId);
       }
 
       const rawEnv = sdk.environment;
@@ -132,11 +173,15 @@ class CrazyGamesBridge {
         this.env = 'disabled';
       }
 
+      this.sdkReady = this.env === 'crazygames' || this.env === 'local';
       this.initialized = true;
 
-      // If loadingStart() was requested before the deferred SDK finished loading,
-      // send it now as long as loadingStop() has not already been called.
-      if (this.env !== 'disabled' && this.loadingWanted && !this.loadingActive) {
+      if (!this.isSDKReady()) {
+        return this.env;
+      }
+
+      // Flush pending loading/gameplay events requested before async init finished
+      if (this.loadingWanted && !this.loadingActive) {
         try {
           sdk.game?.loadingStart?.();
           this.loadingActive = true;
@@ -145,24 +190,22 @@ class CrazyGamesBridge {
         }
       }
 
+      if (this.gameplayWanted && !this.gameplayActive && !this.adInProgress) {
+        try {
+          sdk.game?.gameplayStart?.();
+          this.gameplayActive = true;
+        } catch {
+          // Ignore SDK errors outside portal
+        }
+      }
+
       // Sync initial platform muteAudio setting
-      if (this.env !== 'disabled' && sdk.game?.settings?.muteAudio === true) {
+      if (sdk.game?.settings?.muteAudio === true) {
         this.setPlatformMuted(true);
       }
 
       // Listen for runtime platform settings changes (e.g., CrazyGames mute button)
-      if (this.env !== 'disabled' && typeof sdk.game?.addSettingsChangeListener === 'function') {
-        this.settingsListener = (settings) => {
-          if (typeof settings?.muteAudio === 'boolean') {
-            this.setPlatformMuted(settings.muteAudio);
-          }
-        };
-        try {
-          sdk.game.addSettingsChangeListener(this.settingsListener);
-        } catch {
-          // Ignore listener registration errors
-        }
-      }
+      this.attachSettingsListener();
 
       return this.env;
     })();
@@ -175,7 +218,7 @@ class CrazyGamesBridge {
   }
 
   isAdSupported(): boolean {
-    if (!this.initialized || this.env === 'disabled' || this.env === 'unavailable') {
+    if (!this.isSDKReady()) {
       return false;
     }
     const sdk = this.getSDK();
@@ -202,11 +245,10 @@ class CrazyGamesBridge {
 
   loadingStart(): void {
     this.loadingWanted = true;
-    if (this.loadingActive || !this.initialized) return;
+    if (this.loadingActive || !this.isSDKReady()) return;
     const sdk = this.getSDK();
-    if (!sdk || this.env === 'disabled') return;
     try {
-      sdk.game?.loadingStart?.();
+      sdk?.game?.loadingStart?.();
       this.loadingActive = true;
     } catch {
       // Ignore SDK errors outside portal
@@ -217,22 +259,21 @@ class CrazyGamesBridge {
     this.loadingWanted = false;
     if (!this.loadingActive) return;
     this.loadingActive = false;
-    if (!this.initialized) return;
+    if (!this.isSDKReady()) return;
     const sdk = this.getSDK();
-    if (!sdk || this.env === 'disabled') return;
     try {
-      sdk.game?.loadingStop?.();
+      sdk?.game?.loadingStop?.();
     } catch {
       // Ignore SDK errors outside portal
     }
   }
 
   gameplayStart(): void {
-    if (this.gameplayActive) return;
+    this.gameplayWanted = true;
+    if (this.gameplayActive || !this.isSDKReady()) return;
     const sdk = this.getSDK();
-    if (!sdk || this.env === 'disabled' || !this.initialized) return;
     try {
-      sdk.game?.gameplayStart?.();
+      sdk?.game?.gameplayStart?.();
       this.gameplayActive = true;
     } catch {
       // Ignore SDK errors
@@ -240,19 +281,20 @@ class CrazyGamesBridge {
   }
 
   gameplayStop(): void {
+    this.gameplayWanted = false;
     if (!this.gameplayActive) return;
-    const sdk = this.getSDK();
     this.gameplayActive = false;
-    if (!sdk || this.env === 'disabled' || !this.initialized) return;
+    if (!this.isSDKReady()) return;
+    const sdk = this.getSDK();
     try {
-      sdk.game?.gameplayStop?.();
+      sdk?.game?.gameplayStop?.();
     } catch {
       // Ignore SDK errors
     }
   }
 
   happytime(): void {
-    if (!this.initialized || this.env === 'disabled' || this.env === 'unavailable') return;
+    if (!this.isSDKReady()) return;
     const sdk = this.getSDK();
     if (typeof sdk?.game?.happytime !== 'function') return;
     try {
@@ -319,12 +361,14 @@ class CrazyGamesBridge {
   }
 
   dispose(): void {
-    const sdk = this.getSDK();
-    if (this.settingsListener && sdk?.game?.removeSettingsChangeListener) {
-      try {
-        sdk.game.removeSettingsChangeListener(this.settingsListener);
-      } catch {
-        // Ignore cleanup errors
+    if (this.isSDKReady() && this.settingsListener) {
+      const sdk = this.getSDK();
+      if (sdk?.game?.removeSettingsChangeListener) {
+        try {
+          sdk.game.removeSettingsChangeListener(this.settingsListener);
+        } catch {
+          // Ignore cleanup errors
+        }
       }
     }
     this.settingsListener = null;
