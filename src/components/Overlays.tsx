@@ -2,20 +2,28 @@ import React from 'react';
 import {
   ArrowRight,
   Coins,
+  Compass,
+  Crown,
+  Flame,
   Gift,
   Grid2x2,
   Heart,
   Home,
   Lightbulb,
+  Palette,
   Play,
   RotateCcw,
   Settings,
+  Shield,
   Star,
+  Trophy,
   Tv,
   X,
+  Zap,
 } from 'lucide-react';
+import { ACHIEVEMENTS, AchievementDef, getAchievementById } from '../game/achievements';
 import { DAILY_REWARDS } from '../game/storage';
-import { CompletionResult, Direction, ThemePalette } from '../game/types';
+import { CompletionResult, Direction, SaveData, ThemePalette } from '../game/types';
 import { ArrowGlyph } from './ArrowGlyph';
 
 function formatTime(sec: number): string {
@@ -242,6 +250,42 @@ export const LevelCompleteModal: React.FC<{
         )}
       </div>
 
+      {(result.perfectClear || result.noHintClear) && (
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold">
+          {result.perfectClear && (
+            <span
+              className="rounded-lg px-2 py-0.5"
+              style={{ backgroundColor: `${theme.success}1C`, color: theme.success }}
+            >
+              Perfect Clear
+            </span>
+          )}
+          {result.noHintClear && (
+            <span
+              className="rounded-lg px-2 py-0.5"
+              style={{ backgroundColor: theme.accentSoft, color: theme.accent }}
+            >
+              No-Hint Clear
+            </span>
+          )}
+        </div>
+      )}
+
+      {result.newAchievements && result.newAchievements.length > 0 && (
+        <div
+          className="mt-3 flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold"
+          style={{ backgroundColor: `${theme.gold}1E`, color: theme.gold }}
+        >
+          <Trophy className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            Unlocked:{' '}
+            {result.newAchievements
+              .map((id) => getAchievementById(id)?.title ?? id)
+              .join(', ')}
+          </span>
+        </div>
+      )}
+
       {/* Actions */}
       <div className="mt-5 flex flex-col gap-2.5 [@media(max-height:500px)]:mt-3 [@media(max-height:500px)]:gap-2">
         {hasNext ? (
@@ -264,7 +308,7 @@ export const LevelCompleteModal: React.FC<{
             style={{ backgroundColor: theme.accent, color: theme.accentText }}
           >
             <Grid2x2 className="h-5 w-5" />
-            <span>All 100 Complete!</span>
+            <span>World 3 Complete!</span>
           </button>
         )}
 
@@ -504,11 +548,12 @@ export const DailyRewardModal: React.FC<{
 /* -------------------- How To Play Modal -------------------- */
 export const HowToPlayModal: React.FC<{
   theme: ThemePalette;
+  onReplayTutorial?: () => void;
   onClose: () => void;
-}> = ({ theme, onClose }) => (
+}> = ({ theme, onReplayTutorial, onClose }) => (
   <ModalBackdrop onClose={onClose}>
     <div
-      className="anim-modal w-full max-w-sm rounded-3xl p-6 shadow-2xl"
+      className="anim-modal w-full max-w-sm rounded-3xl p-6 shadow-2xl max-h-[92svh] overflow-y-auto"
       style={{
         backgroundColor: theme.surfaceBg,
         border: `1px solid ${theme.surfaceBorder}`,
@@ -566,14 +611,156 @@ export const HowToPlayModal: React.FC<{
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={onClose}
-        className="mt-6 h-12 w-full rounded-2xl text-sm font-bold cursor-pointer active:scale-[0.98]"
-        style={{ backgroundColor: theme.accent, color: theme.accentText }}
-      >
-        Got It
-      </button>
+      <div className="mt-6 flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={onClose}
+          className="h-12 w-full rounded-2xl text-sm font-bold cursor-pointer active:scale-[0.98]"
+          style={{ backgroundColor: theme.accent, color: theme.accentText }}
+        >
+          Got It
+        </button>
+        {onReplayTutorial && (
+          <button
+            type="button"
+            onClick={onReplayTutorial}
+            className="h-10 w-full rounded-xl text-xs font-semibold cursor-pointer active:scale-[0.98]"
+            style={{
+              backgroundColor: theme.cellBg,
+              color: theme.textSecondary,
+              border: `1px solid ${theme.surfaceBorder}`,
+            }}
+          >
+            Replay Level 1 Tutorial
+          </button>
+        )}
+      </div>
     </div>
   </ModalBackdrop>
 );
+
+/* -------------------- Achievements Modal -------------------- */
+function renderAchievementIcon(icon: AchievementDef['icon'], color: string) {
+  const cls = 'h-5 w-5';
+  const style = { color };
+  switch (icon) {
+    case 'star':
+      return <Star className={cls} style={style} />;
+    case 'zap':
+      return <Zap className={cls} style={style} />;
+    case 'shield':
+      return <Shield className={cls} style={style} />;
+    case 'flame':
+      return <Flame className={cls} style={style} />;
+    case 'palette':
+      return <Palette className={cls} style={style} />;
+    case 'crown':
+      return <Crown className={cls} style={style} />;
+    case 'compass':
+      return <Compass className={cls} style={style} />;
+    default:
+      return <Trophy className={cls} style={style} />;
+  }
+}
+
+export const AchievementsModal: React.FC<{
+  theme: ThemePalette;
+  save: SaveData;
+  onClose: () => void;
+}> = ({ theme, save, onClose }) => {
+  const unlockedSet = new Set(save.achievements ?? []);
+  const unlockedCount = unlockedSet.size;
+
+  return (
+    <ModalBackdrop onClose={onClose}>
+      <div
+        className="anim-modal flex w-full max-w-sm flex-col rounded-3xl p-5 shadow-2xl max-h-[88svh]"
+        style={{
+          backgroundColor: theme.surfaceBg,
+          border: `1px solid ${theme.surfaceBorder}`,
+          color: theme.textPrimary,
+        }}
+      >
+        <div className="flex items-start justify-between gap-2 pb-3">
+          <div>
+            <h2 className="font-display text-2xl font-extrabold">Achievements</h2>
+            <p className="font-mono-num text-xs" style={{ color: theme.textSecondary }}>
+              {unlockedCount}/{ACHIEVEMENTS.length} unlocked
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-9 w-9 items-center justify-center rounded-xl cursor-pointer"
+            style={{ backgroundColor: theme.cellBg, color: theme.textSecondary }}
+            aria-label="Close"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-2.5 overflow-y-auto pr-1">
+          {ACHIEVEMENTS.map((ach) => {
+            const done = unlockedSet.has(ach.id);
+            const current = Math.min(ach.target, ach.getValue(save));
+            const pct = Math.min(100, Math.round((current / Math.max(1, ach.target)) * 100));
+
+            return (
+              <div
+                key={ach.id}
+                className="flex items-center gap-3 rounded-2xl p-3"
+                style={{
+                  backgroundColor: done ? `${theme.success}14` : theme.cellBg,
+                  border: `1px solid ${done ? `${theme.success}55` : theme.cellBorder}`,
+                }}
+              >
+                <div
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                  style={{
+                    backgroundColor: done ? `${theme.gold}24` : theme.surfaceBg,
+                  }}
+                >
+                  {renderAchievementIcon(ach.icon, done ? theme.gold : theme.textSecondary)}
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-sm font-bold">{ach.title}</span>
+                    <span
+                      className="shrink-0 font-mono-num text-[11px] font-semibold"
+                      style={{ color: done ? theme.success : theme.gold }}
+                    >
+                      {done ? 'Done' : `+${ach.rewardCoins}c`}
+                    </span>
+                  </div>
+                  <p className="text-xs leading-snug" style={{ color: theme.textSecondary }}>
+                    {ach.description}
+                  </p>
+                  {!done && ach.target > 1 && (
+                    <div className="mt-1.5 flex items-center gap-2">
+                      <div
+                        className="h-1.5 flex-1 overflow-hidden rounded-full"
+                        style={{ backgroundColor: theme.surfaceBorder }}
+                      >
+                        <div
+                          className="h-full rounded-full transition-all duration-200"
+                          style={{ width: `${pct}%`, backgroundColor: theme.accent }}
+                        />
+                      </div>
+                      <span
+                        className="font-mono-num text-[10px]"
+                        style={{ color: theme.textSecondary }}
+                      >
+                        {current}/{ach.target}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </ModalBackdrop>
+  );
+};

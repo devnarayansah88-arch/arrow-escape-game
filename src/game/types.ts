@@ -5,7 +5,7 @@ export enum Direction {
   Left = 3,
 }
 
-export type DifficultyTier = 'easy' | 'medium' | 'hard' | 'expert';
+export type DifficultyTier = 'easy' | 'medium' | 'hard' | 'expert' | 'very_hard';
 
 export type Screen =
   | 'SPLASH'
@@ -40,6 +40,12 @@ export interface LevelDef {
   parTimeSec: number;
   rewardCoins: number;
   arrows: Array<{ r: number; c: number; dir: Direction }>;
+  worldId?: number;
+  minMoves?: number;
+  dependencyDepth?: number;
+  criticalChain?: number;
+  initialOpenCount?: number;
+  archetype?: string;
 }
 
 export interface LevelProgress {
@@ -47,6 +53,9 @@ export interface LevelProgress {
   bestScore: number;
   bestTimeSec: number;
   completed: boolean;
+  bestMoves?: number;
+  perfectClear?: boolean;
+  noHintClear?: boolean;
 }
 
 export interface GameSettings {
@@ -55,6 +64,13 @@ export interface GameSettings {
   hapticsEnabled: boolean;
   zenMode: boolean; // Unlimited hearts
   showBlockGuide: boolean; // Highlight blocker arrow ray on blocked tap
+}
+
+export interface PlayerStats {
+  maxCombo: number;
+  totalArrowsCleared: number;
+  perfectLevels: number;
+  fastClears: number;
 }
 
 export interface SaveData {
@@ -68,6 +84,8 @@ export interface SaveData {
   lastDailyClaimDate: string | null; // YYYY-MM-DD
   dailyStreak: number; // 0..7
   freeHints: number;
+  achievements?: string[];
+  stats?: PlayerStats;
 }
 
 export interface ThemePalette {
@@ -110,4 +128,7 @@ export interface CompletionResult {
   mistakes: number;
   coinsEarned: number;
   firstClearBonus: number;
+  newAchievements?: string[];
+  perfectClear?: boolean;
+  noHintClear?: boolean;
 }

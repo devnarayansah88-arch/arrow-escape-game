@@ -174,6 +174,61 @@ export function verifySolvable(
   return remaining === 0;
 }
 
+interface DifficultyMetrics {
+  solvable: boolean;
+  waves: number;
+  initFree: number;
+  freePct: number;
+}
+
+/** Measures solvability plus initial open arrows and dependency wave depth. */
+function measurePuzzleDifficulty(
+  size: number,
+  arrows: Array<{ r: number; c: number; dir: Direction }>
+): DifficultyMetrics {
+  const grid: Array<Array<Direction | null>> = Array.from({ length: size }, () =>
+    Array<Direction | null>(size).fill(null)
+  );
+  for (const a of arrows) {
+    if (grid[a.r][a.c] !== null) {
+      return { solvable: false, waves: 0, initFree: 0, freePct: 100 };
+    }
+    grid[a.r][a.c] = a.dir;
+  }
+
+  let remaining = arrows.length;
+  let waves = 0;
+  let initFree = 0;
+
+  while (remaining > 0) {
+    const waveClear: Array<{ r: number; c: number }> = [];
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        const dir = grid[r][c];
+        if (dir !== null && isRayClearOnGrid(grid, size, r, c, dir)) {
+          waveClear.push({ r, c });
+        }
+      }
+    }
+    if (waveClear.length === 0) {
+      return { solvable: false, waves, initFree, freePct: 100 };
+    }
+    if (waves === 0) initFree = waveClear.length;
+    for (const cell of waveClear) {
+      grid[cell.r][cell.c] = null;
+    }
+    remaining -= waveClear.length;
+    waves++;
+  }
+
+  return {
+    solvable: true,
+    waves,
+    initFree,
+    freePct: arrows.length > 0 ? (initFree / arrows.length) * 100 : 100,
+  };
+}
+
 /**
  * Generates a guaranteed-solvable puzzle using reverse-order placement
  * with dependency-blocking bias so puzzles feel cleverly layered.
@@ -190,20 +245,17 @@ function generatePuzzleArrows(
   );
   const placed: Array<{ r: number; c: number; dir: Direction }> = [];
 
-  // Higher tiers favor deeper blocking chains
+  // Higher tiers favor deeper blocking chains and tighter opening moves
   const blockingBias =
-    tier === 'easy' ? 1.2 : tier === 'medium' ? 2.4 : tier === 'hard' ? 3.5 : 4.5;
+    tier === 'easy' ? 1.4 : tier === 'medium' ? 2.9 : tier === 'hard' ? 4.4 : 5.6;
 
-  // Build candidate pool and greedily add reverse-removable arrows
   let attempts = 0;
-  const maxAttempts = size * size * 10;
+  const maxAttempts = size * size * 12;
 
   while (placed.length < targetCount && attempts < maxAttempts) {
     attempts++;
-    const sampleSize = Math.min(28, size * size);
+    const sampleSize = Math.min(tier === 'expert' || tier === 'hard' ? 48 : 32, size * size);
     let best: { r: number; c: number; dir: Direction; score: number } | null = null;
-
-    // On first few arrows, place slightly inward facing to seed interesting chains
     const placedRatio = placed.length / Math.max(1, targetCount);
 
     for (let s = 0; s < sampleSize; s++) {
@@ -214,44 +266,49 @@ function generatePuzzleArrows(
       const validDirs = ALL_DIRS.filter((d) => isRayClearOnGrid(grid, size, r, c, d));
       if (validDirs.length === 0) continue;
 
-      const dir = validDirs[Math.floor(rng() * validDirs.length)];
+      // Score all valid directions for harder tiers instead of picking one blindly
+      const dirCandidates =
+        tier === 'easy'
+          ? [validDirs[Math.floor(rng() * validDirs.length)]]
+          : validDirs;
+
       const blockCount = countBlocksExisting(grid, size, r, c);
-
-      // Prefer arrows pointing across a longer interior span early on
-      const { r: dr, c: dc } = DIR_DELTA[dir];
-      let behindCount = 0;
-      let br = r - dr;
-      let bc = c - dc;
-      while (br >= 0 && br < size && bc >= 0 && bc < size) {
-        behindCount++;
-        br -= dr;
-        bc -= dc;
-      }
-
       const centerDist = Math.abs(r - (size - 1) / 2) + Math.abs(c - (size - 1) / 2);
-      const inwardBonus = placedRatio < 0.35 ? -centerDist * 0.35 : 0;
+      const inwardBonus = placedRatio < 0.4 ? -centerDist * 0.42 : 0;
 
-      // Avoid placing trivial outward edge arrows right away
-      let distToEdge = 0;
-      let er = r + dr;
-      let ec = c + dc;
-      while (er >= 0 && er < size && ec >= 0 && ec < size) {
-        distToEdge++;
-        er += dr;
-        ec += dc;
-      }
+      for (const dir of dirCandidates) {
+        const { r: dr, c: dc } = DIR_DELTA[dir];
+        let behindCount = 0;
+        let br = r - dr;
+        let bc = c - dc;
+        while (br >= 0 && br < size && bc >= 0 && bc < size) {
+          behindCount++;
+          br -= dr;
+          bc -= dc;
+        }
 
-      const edgePenalty = distToEdge === 0 && placedRatio < 0.5 ? -1.4 : 0;
-      const noise = rng() * 1.8;
-      const score =
-        blockCount * blockingBias +
-        behindCount * 0.28 +
-        inwardBonus +
-        edgePenalty +
-        noise;
+        let distToEdge = 0;
+        let er = r + dr;
+        let ec = c + dc;
+        while (er >= 0 && er < size && ec >= 0 && ec < size) {
+          distToEdge++;
+          er += dr;
+          ec += dc;
+        }
 
-      if (!best || score > best.score) {
-        best = { r, c, dir, score };
+        const edgePenalty =
+          distToEdge === 0 && placedRatio < (tier === 'easy' ? 0.5 : 0.72) ? -2.1 : 0;
+        const noise = rng() * (tier === 'easy' ? 1.8 : 1.15);
+        const score =
+          blockCount * blockingBias +
+          behindCount * 0.34 +
+          inwardBonus +
+          edgePenalty +
+          noise;
+
+        if (!best || score > best.score) {
+          best = { r, c, dir, score };
+        }
       }
     }
 
@@ -263,22 +320,51 @@ function generatePuzzleArrows(
     }
   }
 
-  // Fallback sweep to ensure we reach near target count while preserving solvability
+  // Fallback sweep to reach target count cleanly while strictly preserving solvability
   if (placed.length < Math.min(targetCount, size * size - 2)) {
-    for (let r = 0; r < size && placed.length < targetCount; r++) {
-      for (let c = 0; c < size && placed.length < targetCount; c++) {
-        if (grid[r][c] !== null) continue;
-        const validDirs = ALL_DIRS.filter((d) => isRayClearOnGrid(grid, size, r, c, d));
-        if (validDirs.length > 0) {
-          const dir = validDirs[Math.floor(rng() * validDirs.length)];
-          grid[r][c] = dir;
-          placed.push({ r, c, dir });
-        }
+    const emptyCells: Array<{ r: number; c: number }> = [];
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        if (grid[r][c] === null) emptyCells.push({ r, c });
+      }
+    }
+    // Shuffle deterministically so fallback arrows don't clump in top-left corner
+    for (let i = emptyCells.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const tmp = emptyCells[i];
+      emptyCells[i] = emptyCells[j];
+      emptyCells[j] = tmp;
+    }
+    for (const cell of emptyCells) {
+      if (placed.length >= targetCount) break;
+      const validDirs = ALL_DIRS.filter((d) => isRayClearOnGrid(grid, size, cell.r, cell.c, d));
+      if (validDirs.length > 0) {
+        const dir = validDirs[Math.floor(rng() * validDirs.length)];
+        grid[cell.r][cell.c] = dir;
+        placed.push({ r: cell.r, c: cell.c, dir });
       }
     }
   }
 
   return placed;
+}
+
+/** Score candidate puzzle quality so progression feels smooth, fair, and deeply engaging. */
+function scoreCandidateQuality(
+  targetArrows: number,
+  tier: DifficultyTier,
+  count: number,
+  metrics: DifficultyMetrics
+): number {
+  if (!metrics.solvable) return -1e9;
+  const countShortfall = Math.max(0, targetArrows - count);
+  const idealFreePct =
+    tier === 'easy' ? 42 : tier === 'medium' ? 32 : tier === 'hard' ? 24 : 20;
+  const freePenalty = Math.abs(metrics.freePct - idealFreePct) * (tier === 'easy' ? 0.6 : 1.4);
+  const tooOpenPenalty =
+    tier !== 'easy' && metrics.freePct > 42 ? (metrics.freePct - 42) * 3.0 : 0;
+  const waveWeight = tier === 'easy' ? 2.5 : tier === 'medium' ? 4.5 : tier === 'hard' ? 6.0 : 7.0;
+  return metrics.waves * waveWeight - countShortfall * 11.5 - freePenalty - tooOpenPenalty;
 }
 
 /** Handcrafted Level 1 so onboarding immediately teaches blocking & unlocking. */
@@ -305,30 +391,46 @@ export function getLevel(id: number): LevelDef {
   if (safeId === 1) {
     arrows = LEVEL_1_ARROWS.map((a) => ({ ...a }));
   } else {
-    // Deterministic seed; retry with shifted seed if somehow unsolvable or too small
-    let attempt = 0;
-    let candidate: Array<{ r: number; c: number; dir: Direction }> = [];
-    do {
+    // Deterministic multi-seed quality search picks the best-balanced puzzle per tier
+    const maxAttempts =
+      meta.tier === 'easy' ? 4 : meta.tier === 'medium' ? 6 : meta.tier === 'hard' ? 8 : 10;
+    let bestArrows: Array<{ r: number; c: number; dir: Direction }> = [];
+    let bestQuality = -1e9;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const seed = safeId * 7919 + attempt * 104729 + 31337;
-      candidate = generatePuzzleArrows(meta.size, meta.targetArrows, seed, meta.tier);
-      attempt++;
-    } while (
-      attempt < 6 &&
-      (!verifySolvable(meta.size, candidate) || candidate.length < Math.max(4, meta.targetArrows - 4))
-    );
+      const candidate = generatePuzzleArrows(meta.size, meta.targetArrows, seed, meta.tier);
+      const metrics = measurePuzzleDifficulty(meta.size, candidate);
+      const quality = scoreCandidateQuality(meta.targetArrows, meta.tier, candidate.length, metrics);
+      if (quality > bestQuality) {
+        bestQuality = quality;
+        bestArrows = candidate;
+      }
+      // Early exit if we already found an ideal board
+      if (
+        metrics.solvable &&
+        candidate.length >= meta.targetArrows &&
+        ((meta.tier === 'easy' && metrics.waves >= 3) ||
+          (meta.tier === 'medium' && metrics.waves >= 5 && metrics.freePct <= 36) ||
+          (meta.tier === 'hard' && metrics.waves >= 7 && metrics.freePct <= 30) ||
+          (meta.tier === 'expert' && metrics.waves >= 9 && metrics.freePct <= 28))
+      ) {
+        break;
+      }
+    }
 
     // Absolute safety guarantee: trivial solvable grid if all attempts fail (never hits in practice)
-    if (!verifySolvable(meta.size, candidate)) {
-      candidate = [];
+    if (!verifySolvable(meta.size, bestArrows)) {
+      bestArrows = [];
       for (let r = 0; r < meta.size; r++) {
         for (let c = 0; c < meta.size; c++) {
-          if (candidate.length < meta.targetArrows) {
-            candidate.push({ r, c, dir: Direction.Up });
+          if (bestArrows.length < meta.targetArrows) {
+            bestArrows.push({ r, c, dir: Direction.Up });
           }
         }
       }
     }
-    arrows = candidate;
+    arrows = bestArrows;
   }
 
   const def: LevelDef = {
@@ -370,55 +472,85 @@ export function checkArrowPath(
   size: number
 ): PathCheckResult {
   const { r: dr, c: dc } = DIR_DELTA[tile.dir];
-  const gridMap = new Map<string, ArrowTile>();
-  for (const t of tiles) {
-    if (!t.removed && t.id !== tile.id) {
-      gridMap.set(`${t.r},${t.c}`, t);
+  let bestDist = Infinity;
+  let blocker: ArrowTile | null = null;
+
+  for (let i = 0; i < tiles.length; i++) {
+    const t = tiles[i];
+    if (t.removed || t.id === tile.id) continue;
+
+    if (dr === 0) {
+      if (t.r !== tile.r) continue;
+      const diff = (t.c - tile.c) * dc;
+      if (diff > 0 && diff < bestDist) {
+        bestDist = diff;
+        blocker = t;
+      }
+    } else {
+      if (t.c !== tile.c) continue;
+      const diff = (t.r - tile.r) * dr;
+      if (diff > 0 && diff < bestDist) {
+        bestDist = diff;
+        blocker = t;
+      }
     }
   }
 
-  let nr = tile.r + dr;
-  let nc = tile.c + dc;
-  let steps = 0;
-  while (nr >= 0 && nr < size && nc >= 0 && nc < size) {
-    const hit = gridMap.get(`${nr},${nc}`);
-    if (hit) {
-      return {
-        clear: false,
-        blocker: hit,
-        stepsToEdgeOrBlocker: steps,
-      };
-    }
-    steps++;
-    nr += dr;
-    nc += dc;
+  if (blocker) {
+    return {
+      clear: false,
+      blocker,
+      stepsToEdgeOrBlocker: bestDist - 1,
+    };
   }
+
+  const stepsToEdge =
+    dr === -1
+      ? tile.r + 1
+      : dr === 1
+        ? size - tile.r
+        : dc === -1
+          ? tile.c + 1
+          : size - tile.c;
 
   return {
     clear: true,
     blocker: null,
-    stepsToEdgeOrBlocker: steps + 1,
+    stepsToEdgeOrBlocker: stepsToEdge,
   };
 }
 
 /** Finds the best clear arrow to suggest as a hint (maximizes newly unblocked arrows). */
 export function findBestHint(tiles: ArrowTile[], size: number): ArrowTile | null {
-  const active = tiles.filter((t) => !t.removed);
-  const clearTiles = active.filter((t) => checkArrowPath(t, tiles, size).clear);
+  const grid: Array<Array<Direction | null>> = Array.from({ length: size }, () =>
+    Array<Direction | null>(size).fill(null)
+  );
+  const active: ArrowTile[] = [];
+  for (const t of tiles) {
+    if (!t.removed) {
+      grid[t.r][t.c] = t.dir;
+      active.push(t);
+    }
+  }
+
+  const clearTiles = active.filter((t) => isRayClearOnGrid(grid, size, t.r, t.c, t.dir));
   if (clearTiles.length === 0) return null;
 
   let bestTile = clearTiles[0];
   let bestUnlockCount = -1;
 
   for (const candidate of clearTiles) {
-    const simulated = active.map((t) =>
-      t.id === candidate.id ? { ...t, removed: true } : t
-    );
-    const unlockedCount = simulated.filter(
-      (t) => !t.removed && checkArrowPath(t, simulated, size).clear
-    ).length;
-    if (unlockedCount > bestUnlockCount) {
-      bestUnlockCount = unlockedCount;
+    grid[candidate.r][candidate.c] = null;
+    let newlyFree = 0;
+    for (const t of active) {
+      if (t.id !== candidate.id && isRayClearOnGrid(grid, size, t.r, t.c, t.dir)) {
+        newlyFree++;
+      }
+    }
+    grid[candidate.r][candidate.c] = candidate.dir;
+
+    if (newlyFree > bestUnlockCount) {
+      bestUnlockCount = newlyFree;
       bestTile = candidate;
     }
   }

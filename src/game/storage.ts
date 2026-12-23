@@ -1,4 +1,5 @@
 import { SaveData } from './types';
+import { IMPLEMENTED_LEVELS, WorldDef } from './worlds';
 
 const STORAGE_KEY = 'arrow_escape_mind_challenge_v1';
 
@@ -39,6 +40,13 @@ export function createDefaultSave(): SaveData {
     lastDailyClaimDate: null,
     dailyStreak: 0,
     freeHints: 3,
+    achievements: [],
+    stats: {
+      maxCombo: 0,
+      totalArrowsCleared: 0,
+      perfectLevels: 0,
+      fastClears: 0,
+    },
   };
 }
 
@@ -48,10 +56,20 @@ export function loadSave(): SaveData {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<SaveData>;
+    const rawStats = parsed.stats;
+    const progress =
+      parsed.progress && typeof parsed.progress === 'object' ? parsed.progress : {};
+
+    // Legacy 100-level save migration: if Level 100 is already cleared, smoothly unlock Level 101
+    let unlockedLevel = Math.max(1, Math.min(IMPLEMENTED_LEVELS, Number(parsed.unlockedLevel) || 1));
+    if (progress[100]?.completed && unlockedLevel === 100 && IMPLEMENTED_LEVELS >= 101) {
+      unlockedLevel = 101;
+    }
+
     return {
       ...defaults,
       ...parsed,
-      progress: parsed.progress && typeof parsed.progress === 'object' ? parsed.progress : {},
+      progress,
       unlockedThemes:
         Array.isArray(parsed.unlockedThemes) && parsed.unlockedThemes.length > 0
           ? Array.from(new Set(['porcelain', ...parsed.unlockedThemes]))
@@ -60,10 +78,19 @@ export function loadSave(): SaveData {
         ...defaults.settings,
         ...(parsed.settings ?? {}),
       },
-      unlockedLevel: Math.max(1, Math.min(100, Number(parsed.unlockedLevel) || 1)),
+      unlockedLevel,
       coins: Math.max(0, Number(parsed.coins) || 0),
       dailyStreak: Math.max(0, Math.min(7, Number(parsed.dailyStreak) || 0)),
       freeHints: Math.max(0, Number.isFinite(parsed.freeHints) ? Number(parsed.freeHints) : 3),
+      achievements: Array.isArray(parsed.achievements)
+        ? Array.from(new Set(parsed.achievements.filter((id): id is string => typeof id === 'string')))
+        : [],
+      stats: {
+        maxCombo: Math.max(0, Number(rawStats?.maxCombo) || 0),
+        totalArrowsCleared: Math.max(0, Number(rawStats?.totalArrowsCleared) || 0),
+        perfectLevels: Math.max(0, Number(rawStats?.perfectLevels) || 0),
+        fastClears: Math.max(0, Number(rawStats?.fastClears) || 0),
+      },
     };
   } catch {
     return defaults;
@@ -103,4 +130,42 @@ export function getCompletedCount(save: SaveData): number {
 
 export function getTotalBestScore(save: SaveData): number {
   return Object.values(save.progress).reduce((sum, p) => sum + (p?.bestScore ?? 0), 0);
+}
+
+export function getNoHintClearCount(save: SaveData): number {
+  return Object.values(save.progress).filter((p) => p?.completed && p?.noHintClear).length;
+}
+
+export function getWorldProgress(
+  save: SaveData,
+  world: WorldDef
+): {
+  cleared: number;
+  total: number;
+  stars: number;
+  maxStars: number;
+  perfectClears: number;
+  noHintClears: number;
+} {
+  let cleared = 0;
+  let stars = 0;
+  let perfectClears = 0;
+  let noHintClears = 0;
+  const total = world.endLevel - world.startLevel + 1;
+  for (let id = world.startLevel; id <= world.endLevel; id++) {
+    const p = save.progress[id];
+    if (!p) continue;
+    if (p.completed) cleared++;
+    stars += p.stars ?? 0;
+    if (p.perfectClear) perfectClears++;
+    if (p.completed && p.noHintClear) noHintClears++;
+  }
+  return {
+    cleared,
+    total,
+    stars,
+    maxStars: total * 3,
+    perfectClears,
+    noHintClears,
+  };
 }

@@ -160,6 +160,21 @@
   }
 }
 
+@keyframes combo-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.86);
+  }
+  35% {
+    opacity: 1;
+    transform: translate(-50%, -2px) scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
 .anim-screen {
   animation: screen-fade-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
@@ -180,10 +195,10 @@
   animation: blocker-shake 280ms ease-in-out;
 }
 
-.anim-exit-0 { animation: arrow-exit-up 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; }
-.anim-exit-1 { animation: arrow-exit-right 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; }
-.anim-exit-2 { animation: arrow-exit-down 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; }
-.anim-exit-3 { animation: arrow-exit-left 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; }
+.anim-exit-0 { animation: arrow-exit-up 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; will-change: transform, opacity; }
+.anim-exit-1 { animation: arrow-exit-right 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; will-change: transform, opacity; }
+.anim-exit-2 { animation: arrow-exit-down 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; will-change: transform, opacity; }
+.anim-exit-3 { animation: arrow-exit-left 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; will-change: transform, opacity; }
 
 .anim-bump-0 { animation: arrow-bump-up 260ms cubic-bezier(0.22, 1, 0.36, 1); }
 .anim-bump-1 { animation: arrow-bump-right 260ms cubic-bezier(0.22, 1, 0.36, 1); }
@@ -198,6 +213,10 @@
   animation: star-pop 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+.anim-combo {
+  animation: combo-pop 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .anim-screen,
   .anim-modal,
@@ -205,7 +224,19 @@
   .anim-hint,
   .anim-blocker,
   .anim-spawn,
-  .anim-star-pop {
+  .anim-star-pop,
+  .anim-combo,
+  .anim-bump-0,
+  .anim-bump-1,
+  .anim-bump-2,
+  .anim-bump-3 {
     animation: none !important;
+  }
+
+  .anim-exit-0,
+  .anim-exit-1,
+  .anim-exit-2,
+  .anim-exit-3 {
+    animation-duration: 90ms !important;
   }
 }

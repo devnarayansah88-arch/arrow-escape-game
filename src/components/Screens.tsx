@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -19,13 +19,16 @@ import {
   Vibrate,
   Shield,
   Crosshair,
+  Trophy,
 } from 'lucide-react';
 import { getLevelMeta, TOTAL_LEVELS } from '../game/levels';
+import { getCachedLevel, isWorldLoaded, preloadWorld } from '../game/levelLoader';
 import {
   canClaimDaily,
   getCompletedCount,
   getTotalBestScore,
   getTotalStars,
+  getWorldProgress,
 } from '../game/storage';
 import { THEMES } from '../game/themes';
 import {
@@ -35,6 +38,7 @@ import {
   SaveData,
   ThemePalette,
 } from '../game/types';
+import { getWorldForLevel, IMPLEMENTED_LEVELS, WORLDS } from '../game/worlds';
 import { ArrowGlyph } from './ArrowGlyph';
 
 /* -------------------- Shared Mini Brand Mark -------------------- */
@@ -130,6 +134,7 @@ interface MainMenuProps {
   onOpenSettings: () => void;
   onOpenDaily: () => void;
   onOpenHowTo: () => void;
+  onOpenAchievements: () => void;
   canInstall: boolean;
   onInstall: () => void;
 }
@@ -143,6 +148,7 @@ export const MainMenuScreen: React.FC<MainMenuProps> = ({
   onOpenSettings,
   onOpenDaily,
   onOpenHowTo,
+  onOpenAchievements,
   canInstall,
   onInstall,
 }) => {
@@ -150,8 +156,15 @@ export const MainMenuScreen: React.FC<MainMenuProps> = ({
   const completedCount = getCompletedCount(save);
   const totalScore = getTotalBestScore(save);
   const dailyReady = canClaimDaily(save);
-  const continueLevel = Math.min(save.unlockedLevel, TOTAL_LEVELS);
-  const nextMeta = getLevelMeta(continueLevel);
+  const continueLevel = Math.min(save.unlockedLevel, IMPLEMENTED_LEVELS);
+  const continueWorld = getWorldForLevel(continueLevel);
+  const cachedContinue = getCachedLevel(continueLevel);
+  const continueSizeLabel =
+    continueLevel <= TOTAL_LEVELS
+      ? `${getLevelMeta(continueLevel).size}×${getLevelMeta(continueLevel).size}`
+      : cachedContinue
+        ? `${cachedContinue.size}×${cachedContinue.size}`
+        : continueWorld.gridRange;
 
   return (
     <div
@@ -169,7 +182,7 @@ export const MainMenuScreen: React.FC<MainMenuProps> = ({
           <div className="flex items-center gap-1.5 font-mono-num text-sm font-semibold">
             <Star className="h-4 w-4 shrink-0 fill-current" style={{ color: theme.gold }} />
             <span>
-              {totalStars}/{TOTAL_LEVELS * 3}
+              {totalStars}/{IMPLEMENTED_LEVELS * 3}
             </span>
           </div>
         </div>
@@ -189,6 +202,19 @@ export const MainMenuScreen: React.FC<MainMenuProps> = ({
               Install
             </button>
           )}
+          <button
+            type="button"
+            onClick={onOpenAchievements}
+            aria-label="Open achievements"
+            className="relative flex h-11 w-11 items-center justify-center rounded-xl cursor-pointer transition-transform active:scale-95"
+            style={{
+              backgroundColor: theme.surfaceBg,
+              border: `1px solid ${theme.surfaceBorder}`,
+              color: (save.achievements?.length ?? 0) > 0 ? theme.gold : theme.textPrimary,
+            }}
+          >
+            <Trophy className="h-5 w-5" />
+          </button>
           <button
             type="button"
             onClick={onOpenSettings}
@@ -228,14 +254,14 @@ export const MainMenuScreen: React.FC<MainMenuProps> = ({
             className="max-w-sm text-base leading-relaxed [@media(max-height:500px)]:text-sm [@media(max-height:500px)]:leading-snug"
             style={{ color: theme.textSecondary }}
           >
-            Tap arrows with a clear path to slide them off the grid. Unblock chains across 100 verified levels from 4×4 to 10×10.
+            Tap arrows with a clear path to slide them off the grid. Unblock chains across {IMPLEMENTED_LEVELS} verified levels in 10 worlds (500 planned).
           </p>
 
           <div
             className="mt-5 flex w-full items-center justify-center gap-5 text-xs font-medium md:justify-start [@media(max-height:500px)]:mt-3"
             style={{ color: theme.textSecondary }}
           >
-            <span className="font-mono-num">{completedCount}/100 cleared</span>
+            <span className="font-mono-num">{completedCount}/{IMPLEMENTED_LEVELS} cleared</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono-num">Best total {totalScore.toLocaleString()}</span>
           </div>
@@ -259,7 +285,7 @@ export const MainMenuScreen: React.FC<MainMenuProps> = ({
                 {completedCount === 0 ? 'Play Level 1' : `Continue Level ${continueLevel}`}
               </span>
               <span className="font-mono-num text-xs opacity-80">
-                {nextMeta.size}×{nextMeta.size}
+                {continueSizeLabel}
               </span>
             </button>
           </div>
@@ -394,14 +420,61 @@ export const LevelSelectScreen: React.FC<LevelSelectProps> = ({
   onBack,
   onSelectLevel,
 }) => {
+  const initialWorld = getWorldForLevel(Math.min(save.unlockedLevel, IMPLEMENTED_LEVELS)).id;
+  const [selectedWorldId, setSelectedWorldId] = useState<number>(initialWorld);
   const [filter, setFilter] = useState<'all' | DifficultyTier>('all');
-  const completedCount = getCompletedCount(save);
+  const [loadingWorldId, setLoadingWorldId] = useState<number | null>(null);
+  const [loadedTick, setLoadedTick] = useState(0);
 
-  const levels = Array.from({ length: TOTAL_LEVELS }, (_, i) => {
-    const id = i + 1;
-    const meta = getLevelMeta(id);
-    return { id, ...meta };
-  }).filter((lv) => filter === 'all' || lv.tier === filter);
+  const activeWorld = WORLDS.find((w) => w.id === selectedWorldId) ?? WORLDS[0];
+  const worldStats = getWorldProgress(save, activeWorld);
+  const completedCount = getCompletedCount(save);
+  const totalStars = getTotalStars(save);
+
+  useEffect(() => {
+    if (!activeWorld.implemented || isWorldLoaded(activeWorld.id)) return;
+    let alive = true;
+    setLoadingWorldId(activeWorld.id);
+    preloadWorld(activeWorld.id)
+      .then(() => {
+        if (alive) {
+          setLoadingWorldId(null);
+          setLoadedTick((t) => t + 1);
+        }
+      })
+      .catch(() => {
+        if (alive) setLoadingWorldId(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activeWorld.id, activeWorld.implemented]);
+
+  const levels = activeWorld.implemented
+    ? Array.from(
+        { length: activeWorld.endLevel - activeWorld.startLevel + 1 },
+        (_, i) => {
+          const id = activeWorld.startLevel + i;
+          if (id <= TOTAL_LEVELS) {
+            const meta = getLevelMeta(id);
+            return { id, size: meta.size, tier: meta.tier, ready: true };
+          }
+          const loaded = getCachedLevel(id);
+          return {
+            id,
+            size: loaded?.size ?? 0,
+            tier: 'very_hard' as DifficultyTier,
+            ready: loaded !== null,
+          };
+        }
+      ).filter((lv) => filter === 'all' || lv.tier === filter)
+    : [];
+
+  // Re-evaluate loaded metadata after dynamic import resolves
+  void loadedTick;
+
+  const worldPct = Math.round((worldStats.cleared / Math.max(1, worldStats.total)) * 100);
+  const showClassicTierTabs = activeWorld.id <= 2;
 
   return (
     <div
@@ -430,115 +503,287 @@ export const LevelSelectScreen: React.FC<LevelSelectProps> = ({
           </button>
 
           <div className="text-center">
-            <h1 className="font-display text-lg font-bold">Select Level</h1>
+            <h1 className="font-display text-lg font-bold">Select World & Level</h1>
             <p className="font-mono-num text-xs" style={{ color: theme.textSecondary }}>
-              {completedCount}/{TOTAL_LEVELS} cleared
+              {completedCount}/{IMPLEMENTED_LEVELS} cleared
             </p>
           </div>
 
           <div className="flex min-w-[44px] items-center justify-end gap-1 font-mono-num text-sm font-semibold">
             <Star className="h-4 w-4 fill-current" style={{ color: theme.gold }} />
-            <span>{getTotalStars(save)}</span>
+            <span>{totalStars}</span>
           </div>
         </div>
 
-        {/* Tier Segmented Tabs */}
-        <div className="mx-auto w-full max-w-5xl overflow-x-auto px-4 pb-3">
-          <div className="flex w-max min-w-full gap-1.5 sm:w-full">
-            {TIER_TABS.map((tab) => {
-              const active = filter === tab.id;
+        {/* 10-World Horizontal Selector */}
+        <div className="mx-auto w-full max-w-5xl overflow-x-auto px-4 pb-2.5">
+          <div className="flex w-max gap-2">
+            {WORLDS.map((w) => {
+              const selected = w.id === selectedWorldId;
+              const stats = getWorldProgress(save, w);
+              const unlocked = w.implemented && (w.id === 1 || save.unlockedLevel >= w.startLevel);
+
               return (
                 <button
-                  key={tab.id}
+                  key={w.id}
                   type="button"
-                  onClick={() => setFilter(tab.id)}
-                  className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap"
+                  onClick={() => {
+                    setSelectedWorldId(w.id);
+                    setFilter('all');
+                  }}
+                  className="flex min-w-[132px] flex-col items-start gap-0.5 rounded-xl px-3 py-2 text-left cursor-pointer transition-colors whitespace-nowrap"
                   style={{
-                    backgroundColor: active ? theme.accent : theme.surfaceBg,
-                    color: active ? theme.accentText : theme.textSecondary,
-                    border: `1px solid ${active ? theme.accent : theme.surfaceBorder}`,
+                    backgroundColor: selected ? theme.accent : theme.surfaceBg,
+                    color: selected ? theme.accentText : theme.textPrimary,
+                    border: `1px solid ${selected ? theme.accent : theme.surfaceBorder}`,
+                    opacity: w.implemented ? 1 : 0.72,
                   }}
                 >
-                  <span>{tab.label}</span>
-                  <span className="font-mono-num opacity-75">{tab.range}</span>
+                  <div className="flex w-full items-center justify-between gap-2 text-[11px] font-bold">
+                    <span>World {w.id}</span>
+                    {!w.implemented ? (
+                      <Lock className="h-3 w-3 opacity-80" />
+                    ) : !unlocked ? (
+                      <Lock className="h-3 w-3 opacity-70" />
+                    ) : (
+                      <span className="font-mono-num opacity-85">
+                        {stats.cleared}/{stats.total}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs font-semibold leading-tight">{w.name}</div>
+                  <div
+                    className="font-mono-num text-[10px]"
+                    style={{ opacity: selected ? 0.85 : 0.65 }}
+                  >
+                    {w.startLevel}–{w.endLevel}
+                    {!w.implemented ? ' · Soon' : ''}
+                  </div>
                 </button>
               );
             })}
           </div>
         </div>
+
+        {/* Tier Filter (classic Worlds 1–2 only) */}
+        {showClassicTierTabs && (
+          <div className="mx-auto w-full max-w-5xl overflow-x-auto px-4 pb-3">
+            <div className="flex w-max min-w-full gap-1.5 sm:w-full">
+              {TIER_TABS.filter(
+                (t) =>
+                  t.id === 'all' ||
+                  (activeWorld.id === 1 && (t.id === 'easy' || t.id === 'medium' || t.id === 'hard')) ||
+                  (activeWorld.id === 2 && (t.id === 'hard' || t.id === 'expert'))
+              ).map((tab) => {
+                const active = filter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFilter(tab.id)}
+                    className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap"
+                    style={{
+                      backgroundColor: active ? theme.accentSoft : theme.surfaceBg,
+                      color: active ? theme.accent : theme.textSecondary,
+                      border: `1px solid ${active ? theme.accent : theme.surfaceBorder}`,
+                    }}
+                  >
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </header>
 
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-5 pb-safe">
-        <div className="grid grid-cols-4 gap-2.5 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8">
-          {levels.map((lv) => {
-            const unlocked = lv.id <= save.unlockedLevel;
-            const prog = save.progress[lv.id];
-            const stars = prog?.stars ?? 0;
-            const isCurrent = lv.id === save.unlockedLevel && !prog?.completed;
+      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-4 pb-safe">
+        {/* Selected World Summary Bar */}
+        <div
+          className="mb-4 rounded-2xl p-4"
+          style={{
+            backgroundColor: theme.surfaceBg,
+            border: `1px solid ${theme.surfaceBorder}`,
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="font-display text-base font-extrabold">
+                  World {activeWorld.id}: {activeWorld.name}
+                </h2>
+                <span
+                  className="rounded-lg px-2 py-0.5 text-[10px] font-bold"
+                  style={{
+                    backgroundColor: activeWorld.implemented ? theme.accentSoft : theme.cellBg,
+                    color: activeWorld.implemented ? theme.accent : theme.textSecondary,
+                  }}
+                >
+                  {activeWorld.difficultyLabel} · {activeWorld.gridRange}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs" style={{ color: theme.textSecondary }}>
+                {activeWorld.subtitle}
+              </p>
+            </div>
 
-            return (
-              <button
-                key={lv.id}
-                type="button"
-                disabled={!unlocked}
-                onClick={() => onSelectLevel(lv.id)}
-                className="flex aspect-square flex-col items-center justify-center gap-1 rounded-2xl p-2 transition-transform active:scale-95 disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer"
-                style={{
-                  backgroundColor: isCurrent ? theme.accentSoft : theme.surfaceBg,
-                  border: `1.5px solid ${
-                    isCurrent
-                      ? theme.accent
-                      : prog?.completed
-                        ? `${theme.success}55`
-                        : theme.surfaceBorder
-                  }`,
-                }}
-                aria-label={`Level ${lv.id}, ${lv.size} by ${lv.size}, ${
-                  unlocked ? `${stars} stars` : 'locked'
-                }`}
-              >
-                {unlocked ? (
-                  <>
-                    <span
-                      className="font-mono-num text-lg font-bold leading-none"
-                      style={{ color: isCurrent ? theme.accent : theme.textPrimary }}
-                    >
-                      {lv.id}
-                    </span>
-                    <span
-                      className="font-mono-num text-[10px] leading-none"
-                      style={{ color: theme.textSecondary }}
-                    >
-                      {lv.size}×{lv.size}
-                    </span>
-                    <div className="mt-0.5 flex items-center gap-0.5">
-                      {[1, 2, 3].map((n) => (
-                        <Star
-                          key={n}
-                          className="h-2.5 w-2.5"
-                          style={{
-                            color: n <= stars ? theme.gold : theme.surfaceBorder,
-                            fill: n <= stars ? theme.gold : 'transparent',
-                          }}
-                        />
-                      ))}
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <Lock className="h-4 w-4" style={{ color: theme.textSecondary }} />
-                    <span
-                      className="font-mono-num text-[11px] font-medium"
-                      style={{ color: theme.textSecondary }}
-                    >
-                      {lv.id}
-                    </span>
-                  </>
-                )}
-              </button>
-            );
-          })}
+            {activeWorld.implemented && (
+              <div className="flex items-center gap-3 font-mono-num text-xs font-semibold">
+                <span style={{ color: theme.success }}>
+                  {worldStats.cleared}/{worldStats.total} cleared
+                </span>
+                <span className="flex items-center gap-1">
+                  <Star className="h-3.5 w-3.5 fill-current" style={{ color: theme.gold }} />
+                  {worldStats.stars}/{worldStats.maxStars}
+                </span>
+                <span style={{ color: theme.textSecondary }} title="Perfect clears (0 mistakes)">
+                  {worldStats.perfectClears}★P
+                </span>
+                <span style={{ color: theme.accent }} title="No-hint clears">
+                  {worldStats.noHintClears} NH
+                </span>
+              </div>
+            )}
+          </div>
+
+          {activeWorld.implemented && (
+            <div
+              className="mt-3 h-1.5 w-full overflow-hidden rounded-full"
+              style={{ backgroundColor: theme.surfaceBorder }}
+            >
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{ width: `${worldPct}%`, backgroundColor: theme.success }}
+              />
+            </div>
+          )}
         </div>
+
+        {/* Locked World Preview for Worlds 4–10 */}
+        {!activeWorld.implemented ? (
+          <div
+            className="flex flex-col items-center justify-center rounded-2xl px-6 py-12 text-center"
+            style={{
+              backgroundColor: theme.surfaceBg,
+              border: `1px solid ${theme.surfaceBorder}`,
+            }}
+          >
+            <div
+              className="flex h-12 w-12 items-center justify-center rounded-2xl"
+              style={{ backgroundColor: theme.cellBg, color: theme.textSecondary }}
+            >
+              <Lock className="h-6 w-6" />
+            </div>
+            <h3 className="font-display mt-3 text-lg font-bold">
+              {activeWorld.name} (Levels {activeWorld.startLevel}–{activeWorld.endLevel})
+            </h3>
+            <p className="mt-1 max-w-sm text-xs leading-relaxed" style={{ color: theme.textSecondary }}>
+              This world is part of the 500-level roadmap and will be released in an upcoming verified batch. Complete World 3: Mind Maze (Levels 101–150) first!
+            </p>
+          </div>
+        ) : loadingWorldId === activeWorld.id ? (
+          <div
+            className="flex items-center justify-center rounded-2xl py-12 text-sm font-semibold"
+            style={{
+              backgroundColor: theme.surfaceBg,
+              border: `1px solid ${theme.surfaceBorder}`,
+              color: theme.textSecondary,
+            }}
+          >
+            Loading World {activeWorld.id}: {activeWorld.name}...
+          </div>
+        ) : (
+          <div className="grid grid-cols-4 gap-2.5 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8">
+            {levels.map((lv) => {
+              const unlocked = lv.id <= save.unlockedLevel;
+              const prog = save.progress[lv.id];
+              const stars = prog?.stars ?? 0;
+              const isCurrent = lv.id === save.unlockedLevel && !prog?.completed;
+
+              return (
+                <button
+                  key={lv.id}
+                  type="button"
+                  disabled={!unlocked || !lv.ready}
+                  onClick={() => onSelectLevel(lv.id)}
+                  className="relative flex aspect-square flex-col items-center justify-center gap-1 rounded-2xl p-2 transition-transform active:scale-95 disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer"
+                  style={{
+                    backgroundColor: isCurrent ? theme.accentSoft : theme.surfaceBg,
+                    border: `1.5px solid ${
+                      isCurrent
+                        ? theme.accent
+                        : prog?.completed
+                          ? `${theme.success}55`
+                          : theme.surfaceBorder
+                    }`,
+                  }}
+                  aria-label={`Level ${lv.id}, ${lv.size > 0 ? `${lv.size} by ${lv.size}` : ''}, ${
+                    unlocked ? `${stars} stars` : 'locked'
+                  }`}
+                >
+                  {unlocked && prog?.completed && (prog.perfectClear || prog.noHintClear) && (
+                    <span
+                      className="absolute right-1.5 top-1.5 flex items-center gap-0.5"
+                      aria-hidden="true"
+                    >
+                      {prog.perfectClear && (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ backgroundColor: theme.success }}
+                        />
+                      )}
+                      {prog.noHintClear && (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ backgroundColor: theme.accent }}
+                        />
+                      )}
+                    </span>
+                  )}
+
+                  {unlocked ? (
+                    <>
+                      <span
+                        className="font-mono-num text-lg font-bold leading-none"
+                        style={{ color: isCurrent ? theme.accent : theme.textPrimary }}
+                      >
+                        {lv.id}
+                      </span>
+                      <span
+                        className="font-mono-num text-[10px] leading-none"
+                        style={{ color: theme.textSecondary }}
+                      >
+                        {lv.size > 0 ? `${lv.size}×${lv.size}` : '…'}
+                      </span>
+                      <div className="mt-0.5 flex items-center gap-0.5">
+                        {[1, 2, 3].map((n) => (
+                          <Star
+                            key={n}
+                            className="h-2.5 w-2.5"
+                            style={{
+                              color: n <= stars ? theme.gold : theme.surfaceBorder,
+                              fill: n <= stars ? theme.gold : 'transparent',
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-4 w-4" style={{ color: theme.textSecondary }} />
+                      <span
+                        className="font-mono-num text-[11px] font-medium"
+                        style={{ color: theme.textSecondary }}
+                      >
+                        {lv.id}
+                      </span>
+                    </>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </main>
     </div>
   );

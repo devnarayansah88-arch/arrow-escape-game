@@ -27,6 +27,7 @@ interface CrazyGamesSDKv3 {
     loadingStop?: () => void;
     gameplayStart?: () => void;
     gameplayStop?: () => void;
+    happytime?: () => void;
     settings?: CrazyGamesGameSettings;
     addSettingsChangeListener?: (listener: (settings: CrazyGamesGameSettings) => void) => void;
     removeSettingsChangeListener?: (listener: (settings: CrazyGamesGameSettings) => void) => void;
@@ -245,6 +246,17 @@ class CrazyGamesBridge {
     if (!sdk || this.env === 'disabled' || !this.initialized) return;
     try {
       sdk.game?.gameplayStop?.();
+    } catch {
+      // Ignore SDK errors
+    }
+  }
+
+  happytime(): void {
+    if (!this.initialized || this.env === 'disabled' || this.env === 'unavailable') return;
+    const sdk = this.getSDK();
+    if (typeof sdk?.game?.happytime !== 'function') return;
+    try {
+      sdk.game.happytime();
     } catch {
       // Ignore SDK errors
     }

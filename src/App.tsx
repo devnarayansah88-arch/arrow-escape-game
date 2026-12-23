@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { GameBoard } from './components/GameBoard';
 import {
+  AchievementsModal,
   DailyRewardModal,
   GameOverModal,
   HowToPlayModal,
@@ -28,6 +29,7 @@ import {
   SplashScreen,
   ThemesScreen,
 } from './components/Screens';
+import { evaluateNewAchievements } from './game/achievements';
 import { gameAudio } from './game/audio';
 import { crazyGames } from './game/crazygames';
 import {
@@ -35,8 +37,9 @@ import {
   createTilesFromLevel,
   findBestHint,
   getLevel,
-  TOTAL_LEVELS,
 } from './game/levels';
+import { getCachedLevel, loadLevel, preloadWorld } from './game/levelLoader';
+import { IMPLEMENTED_LEVELS, getWorldForLevel } from './game/worlds';
 import {
   canClaimDaily,
   createDefaultSave,
@@ -80,6 +83,8 @@ export default function App() {
   const [overlay, setOverlay] = useState<GameOverlay>('NONE');
   const [showDailyModal, setShowDailyModal] = useState(false);
   const [showHowToModal, setShowHowToModal] = useState(false);
+  const [showAchievementsModal, setShowAchievementsModal] = useState(false);
+  const [tutorialStep, setTutorialStep] = useState<0 | 1 | 2>(0);
   const [toast, setToast] = useState<string | null>(null);
 
   // Active level state
@@ -117,11 +122,18 @@ export default function App() {
   const particlesRef = useRef<ParticleHandle | null>(null);
   const blockedTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const completeTimerRef = useRef<number | null>(null);
+  const gameOverTimerRef = useRef<number | null>(null);
+  const exitTimersRef = useRef<number[]>([]);
   const completedLockRef = useRef<boolean>(false);
   const exitingIdsRef = useRef<Set<number>>(new Set());
 
+  const [worldLoadTick, setWorldLoadTick] = useState(0);
   const theme = useMemo(() => getThemeById(save.activeThemeId), [save.activeThemeId]);
-  const level = useMemo(() => getLevel(levelId), [levelId]);
+  const level = useMemo(() => {
+    void worldLoadTick;
+    return getCachedLevel(levelId) ?? getLevel(1);
+  }, [levelId, worldLoadTick]);
   const remainingCount = useMemo(
     () => tiles.filter((t) => !t.removed).length,
     [tiles]
@@ -176,13 +188,14 @@ export default function App() {
       overlay === 'NONE' &&
       !adBusy &&
       !showDailyModal &&
-      !showHowToModal;
+      !showHowToModal &&
+      !showAchievementsModal;
     if (isPlaying) {
       crazyGames.gameplayStart();
     } else {
       crazyGames.gameplayStop();
     }
-  }, [screen, overlay, adBusy, showDailyModal, showHowToModal]);
+  }, [screen, overlay, adBusy, showDailyModal, showHowToModal, showAchievementsModal]);
 
   // Sync mobile status bar theme color
   useEffect(() => {
@@ -226,66 +239,139 @@ export default function App() {
 
   // Active gameplay timer (pauses automatically on pause, modals, hidden tab, or ads)
   useEffect(() => {
-    if (screen !== 'GAME' || overlay !== 'NONE' || adBusy || showDailyModal || showHowToModal) return;
+    if (
+      screen !== 'GAME' ||
+      overlay !== 'NONE' ||
+      adBusy ||
+      showDailyModal ||
+      showHowToModal ||
+      showAchievementsModal
+    ) {
+      return;
+    }
     const interval = window.setInterval(() => {
       if (!document.hidden) {
         setElapsedSec((prev) => prev + 1);
       }
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [screen, overlay, adBusy, showDailyModal, showHowToModal]);
+  }, [screen, overlay, adBusy, showDailyModal, showHowToModal, showAchievementsModal]);
+
+  const clearPendingLevelTimers = useCallback(() => {
+    if (completeTimerRef.current !== null) {
+      window.clearTimeout(completeTimerRef.current);
+      completeTimerRef.current = null;
+    }
+    if (gameOverTimerRef.current !== null) {
+      window.clearTimeout(gameOverTimerRef.current);
+      gameOverTimerRef.current = null;
+    }
+    if (blockedTimerRef.current !== null) {
+      window.clearTimeout(blockedTimerRef.current);
+      blockedTimerRef.current = null;
+    }
+    if (exitTimersRef.current.length > 0) {
+      exitTimersRef.current.forEach((id) => window.clearTimeout(id));
+      exitTimersRef.current = [];
+    }
+  }, []);
 
   // Clean up timers on unmount
   useEffect(() => {
     return () => {
-      if (blockedTimerRef.current !== null) window.clearTimeout(blockedTimerRef.current);
+      clearPendingLevelTimers();
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       gameAudio.stopMusic();
     };
-  }, []);
+  }, [clearPendingLevelTimers]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2200);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2400);
+  }, []);
+
+  // Retroactively unlock achievements for players upgrading from an earlier save
+  useEffect(() => {
+    const newlyEarned = evaluateNewAchievements(save);
+    if (newlyEarned.length === 0) return;
+    setSave((prev) => {
+      const pending = evaluateNewAchievements(prev);
+      if (pending.length === 0) return prev;
+      return {
+        ...prev,
+        achievements: Array.from(
+          new Set([...(prev.achievements ?? []), ...pending.map((a) => a.id)])
+        ),
+      };
+    });
+    // Only run once on mount to silently migrate legacy saves without inflating coins
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const startLevel = useCallback(
-    (targetId: number) => {
+    (targetId: number, forceTutorial = false) => {
+      clearPendingLevelTimers();
       gameAudio.unlock();
       gameAudio.playUi();
-      const clamped = Math.max(1, Math.min(TOTAL_LEVELS, targetId));
-      const def = getLevel(clamped);
-      const freshTiles = createTilesFromLevel(def);
-      completedLockRef.current = false;
-      exitingIdsRef.current = new Set();
-      setLevelId(clamped);
-      setAttemptKey((k) => k + 1);
-      setTiles(freshTiles);
-      setExitingIds(new Set());
-      setUndoStack([]);
-      setMoves(0);
-      setMistakes(0);
-      setMaxHearts(MAX_HEARTS);
-      setHintsUsed(0);
-      setElapsedSec(0);
-      setCombo(0);
-      setBlockedEffect(null);
-      setCompletionResult(null);
-      setLevelBonusClaimed(false);
-      setOverlay('NONE');
+      const clamped = Math.max(1, Math.min(IMPLEMENTED_LEVELS, targetId));
 
-      // Show a friendly starter hint on Level 1 if player hasn't seen tutorial yet
-      if (clamped === 1 && !save.tutorialSeen) {
-        const starter = findBestHint(freshTiles, def.size);
-        setHintTileId(starter ? starter.id : null);
-      } else {
-        setHintTileId(null);
+      // Quietly prefetch World 3 when approaching end of World 2
+      if (clamped >= 98 && clamped <= 100) {
+        preloadWorld(3).catch(() => {});
       }
 
-      setScreen('GAME');
+      const applyLevel = (def: ReturnType<typeof getLevel>) => {
+        const freshTiles = createTilesFromLevel(def);
+        completedLockRef.current = false;
+        exitingIdsRef.current = new Set();
+        setLevelId(clamped);
+        setAttemptKey((k) => k + 1);
+        setTiles(freshTiles);
+        setExitingIds(new Set());
+        setUndoStack([]);
+        setMoves(0);
+        setMistakes(0);
+        setMaxHearts(MAX_HEARTS);
+        setHintsUsed(0);
+        setElapsedSec(0);
+        setCombo(0);
+        setBlockedEffect(null);
+        setCompletionResult(null);
+        setLevelBonusClaimed(false);
+        setOverlay('NONE');
+
+        // Interactive 2-step starter guide on Level 1 when tutorial hasn't been seen (or replayed)
+        if (clamped === 1 && (forceTutorial || !save.tutorialSeen)) {
+          const starterTile =
+            freshTiles.find((t) => t.r === 0 && t.c === 2) ?? findBestHint(freshTiles, def.size);
+          setHintTileId(starterTile ? starterTile.id : null);
+          setTutorialStep(0);
+        } else {
+          setHintTileId(null);
+          setTutorialStep(2);
+        }
+
+        setScreen('GAME');
+      };
+
+      const cached = getCachedLevel(clamped);
+      if (cached) {
+        applyLevel(cached);
+        return;
+      }
+
+      showToast(`Loading Level ${clamped}...`);
+      loadLevel(clamped)
+        .then((def) => {
+          setWorldLoadTick((t) => t + 1);
+          applyLevel(def);
+        })
+        .catch(() => {
+          showToast('Could not load level. Please try again.');
+        });
     },
-    [save.tutorialSeen]
+    [clearPendingLevelTimers, save.tutorialSeen, showToast]
   );
 
   const handleLevelComplete = useCallback(
@@ -314,6 +400,47 @@ export default function App() {
       const firstClearBonus = isFirstClear ? level.rewardCoins : 0;
       const coinsEarned = isFirstClear ? level.rewardCoins + stars * 8 : 6;
 
+      const isPerfect = finalMistakes === 0;
+      const isNoHint = finalHints === 0;
+      const isFastClear = finalTime <= level.parTimeSec * 0.65;
+      const prevStats = save.stats ?? {
+        maxCombo: 0,
+        totalArrowsCleared: 0,
+        perfectLevels: 0,
+        fastClears: 0,
+      };
+      const updatedSaveSnapshot: SaveData = {
+        ...save,
+        unlockedLevel: Math.min(IMPLEMENTED_LEVELS, Math.max(save.unlockedLevel, level.id + 1)),
+        coins: save.coins + coinsEarned,
+        progress: {
+          ...save.progress,
+          [level.id]: {
+            stars: Math.max(prevProg?.stars ?? 0, stars),
+            bestScore: Math.max(prevProg?.bestScore ?? 0, score),
+            bestTimeSec:
+              prevProg && prevProg.bestTimeSec > 0
+                ? Math.min(prevProg.bestTimeSec, finalTime)
+                : finalTime,
+            completed: true,
+            bestMoves:
+              prevProg?.bestMoves && prevProg.bestMoves > 0
+                ? Math.min(prevProg.bestMoves, finalMoves)
+                : finalMoves,
+            perfectClear: Boolean(prevProg?.perfectClear || isPerfect),
+            noHintClear: Boolean(prevProg?.noHintClear || isNoHint),
+          },
+        },
+        stats: {
+          ...prevStats,
+          perfectLevels: prevStats.perfectLevels + (isPerfect ? 1 : 0),
+          fastClears: prevStats.fastClears + (isFastClear ? 1 : 0),
+        },
+      };
+      const newAchievements = evaluateNewAchievements(updatedSaveSnapshot);
+      const achievementBonusCoins = newAchievements.reduce((sum, a) => sum + a.rewardCoins, 0);
+      const newAchIds = newAchievements.map((a) => a.id);
+
       setSave((prev) => {
         const existing = prev.progress[level.id];
         const nextBestStars = Math.max(existing?.stars ?? 0, stars);
@@ -322,11 +449,18 @@ export default function App() {
           existing && existing.bestTimeSec > 0
             ? Math.min(existing.bestTimeSec, finalTime)
             : finalTime;
+        const ps = prev.stats ?? {
+          maxCombo: 0,
+          totalArrowsCleared: 0,
+          perfectLevels: 0,
+          fastClears: 0,
+        };
 
         return {
           ...prev,
-          unlockedLevel: Math.min(TOTAL_LEVELS, Math.max(prev.unlockedLevel, level.id + 1)),
-          coins: prev.coins + coinsEarned,
+          unlockedLevel: Math.min(IMPLEMENTED_LEVELS, Math.max(prev.unlockedLevel, level.id + 1)),
+          coins: prev.coins + coinsEarned + achievementBonusCoins,
+          achievements: Array.from(new Set([...(prev.achievements ?? []), ...newAchIds])),
           progress: {
             ...prev.progress,
             [level.id]: {
@@ -334,10 +468,25 @@ export default function App() {
               bestScore: nextBestScore,
               bestTimeSec: nextBestTime,
               completed: true,
+              bestMoves:
+                existing?.bestMoves && existing.bestMoves > 0
+                  ? Math.min(existing.bestMoves, finalMoves)
+                  : finalMoves,
+              perfectClear: Boolean(existing?.perfectClear || isPerfect),
+              noHintClear: Boolean(existing?.noHintClear || isNoHint),
             },
+          },
+          stats: {
+            ...ps,
+            perfectLevels: ps.perfectLevels + (isPerfect ? 1 : 0),
+            fastClears: ps.fastClears + (isFastClear ? 1 : 0),
           },
         };
       });
+
+      if (stars === 3 || level.id === IMPLEMENTED_LEVELS || newAchIds.length > 0) {
+        crazyGames.happytime();
+      }
 
       setCompletionResult({
         levelId: level.id,
@@ -347,15 +496,20 @@ export default function App() {
         timeSec: finalTime,
         moves: finalMoves,
         mistakes: finalMistakes,
-        coinsEarned,
+        coinsEarned: coinsEarned + achievementBonusCoins,
         firstClearBonus,
+        newAchievements: newAchIds,
+        perfectClear: isPerfect,
+        noHintClear: isNoHint,
       });
 
-      window.setTimeout(() => {
+      if (completeTimerRef.current !== null) window.clearTimeout(completeTimerRef.current);
+      completeTimerRef.current = window.setTimeout(() => {
+        completeTimerRef.current = null;
         setOverlay('COMPLETE');
       }, 280);
     },
-    [level, save.progress]
+    [level, save]
   );
 
   const handleTileTap = useCallback(
@@ -385,11 +539,37 @@ export default function App() {
         setMoves(nextMoves);
         setCombo(nextCombo);
         setBlockedEffect(null);
-        if (hintTileId === tile.id) {
-          setHintTileId(null);
-        }
-        if (level.id === 1 && !save.tutorialSeen) {
-          setSave((prev) => ({ ...prev, tutorialSeen: true }));
+
+        // Update live stats & check combo achievement without delaying gameplay
+        const unlocksComboAch =
+          nextCombo >= 6 && !(save.achievements ?? []).includes('combo_chain');
+        setSave((prev) => {
+          const ps = prev.stats ?? {
+            maxCombo: 0,
+            totalArrowsCleared: 0,
+            perfectLevels: 0,
+            fastClears: 0,
+          };
+          const nextMaxCombo = Math.max(ps.maxCombo, nextCombo);
+          const nextTotalCleared = ps.totalArrowsCleared + 1;
+          const shouldGrant =
+            nextCombo >= 6 && !(prev.achievements ?? []).includes('combo_chain');
+          return {
+            ...prev,
+            coins: shouldGrant ? prev.coins + 25 : prev.coins,
+            achievements: shouldGrant
+              ? [...(prev.achievements ?? []), 'combo_chain']
+              : prev.achievements,
+            stats: {
+              ...ps,
+              maxCombo: nextMaxCombo,
+              totalArrowsCleared: nextTotalCleared,
+            },
+          };
+        });
+        if (unlocksComboAch) {
+          showToast('Achievement: Flow State (+25 coins)');
+          crazyGames.happytime();
         }
 
         // Mark exiting for smooth GPU animation
@@ -403,12 +583,33 @@ export default function App() {
         );
         setTiles(updatedTiles);
 
-        window.setTimeout(() => {
+        // Advance interactive 2-step tutorial on Level 1
+        if (level.id === 1 && tutorialStep < 2) {
+          if (tutorialStep === 0) {
+            const unlockedTarget =
+              updatedTiles.find((t) => !t.removed && t.r === 1 && t.c === 2) ??
+              findBestHint(updatedTiles, level.size);
+            setTutorialStep(1);
+            setHintTileId(unlockedTarget ? unlockedTarget.id : null);
+          } else {
+            setTutorialStep(2);
+            setHintTileId(null);
+            if (!save.tutorialSeen) {
+              setSave((prev) => ({ ...prev, tutorialSeen: true }));
+            }
+          }
+        } else if (hintTileId === tile.id) {
+          setHintTileId(null);
+        }
+
+        const exitTimer = window.setTimeout(() => {
           const copy = new Set(exitingIdsRef.current);
           copy.delete(tile.id);
           exitingIdsRef.current = copy;
           setExitingIds(new Set(copy));
+          exitTimersRef.current = exitTimersRef.current.filter((id) => id !== exitTimer);
         }, 250);
+        exitTimersRef.current.push(exitTimer);
 
         const leftAfter = updatedTiles.filter((t) => !t.removed).length;
         if (leftAfter === 0) {
@@ -437,7 +638,9 @@ export default function App() {
         const nextMistakes = mistakes + 1;
         setMistakes(nextMistakes);
         if (!save.settings.zenMode && nextMistakes >= maxHearts) {
-          window.setTimeout(() => {
+          if (gameOverTimerRef.current !== null) window.clearTimeout(gameOverTimerRef.current);
+          gameOverTimerRef.current = window.setTimeout(() => {
+            gameOverTimerRef.current = null;
             gameAudio.playLose();
             setOverlay('GAME_OVER');
           }, 260);
@@ -455,12 +658,15 @@ export default function App() {
       elapsedSec,
       hintsUsed,
       hintTileId,
+      tutorialStep,
       maxHearts,
       theme.arrows,
       theme.danger,
+      save.achievements,
       save.tutorialSeen,
       save.settings.zenMode,
       adBusy,
+      showToast,
       handleLevelComplete,
     ]
   );
@@ -568,7 +774,7 @@ export default function App() {
   }, [installPrompt]);
 
   const handleNextLevelWithAd = useCallback(async () => {
-    const nextId = Math.min(TOTAL_LEVELS, level.id + 1);
+    const nextId = Math.min(IMPLEMENTED_LEVELS, level.id + 1);
     const shouldTryMidgame =
       level.id >= 2 && level.id % MIDGAME_LEVEL_INTERVAL === 0 && crazyGames.isAdSupported();
 
@@ -709,6 +915,11 @@ export default function App() {
             gameAudio.playUi();
             setShowHowToModal(true);
           }}
+          onOpenAchievements={() => {
+            gameAudio.unlock();
+            gameAudio.playUi();
+            setShowAchievementsModal(true);
+          }}
           canInstall={!isInstalled && installPrompt !== null}
           onInstall={handleInstall}
         />
@@ -746,13 +957,25 @@ export default function App() {
               return;
             }
             gameAudio.playCoin();
+            const nextUnlockedThemes = Array.from(new Set([...save.unlockedThemes, id]));
+            const unlocksStyleAch =
+              nextUnlockedThemes.length >= 2 &&
+              !(save.achievements ?? []).includes('theme_collector');
             setSave((prev) => ({
               ...prev,
-              coins: prev.coins - cost,
-              unlockedThemes: Array.from(new Set([...prev.unlockedThemes, id])),
+              coins: prev.coins - cost + (unlocksStyleAch ? 25 : 0),
+              unlockedThemes: nextUnlockedThemes,
               activeThemeId: id,
+              achievements: unlocksStyleAch
+                ? [...(prev.achievements ?? []), 'theme_collector']
+                : prev.achievements,
             }));
-            showToast('Theme unlocked & equipped!');
+            if (unlocksStyleAch) {
+              crazyGames.happytime();
+              showToast('Theme unlocked! + Achievement (+25 coins)');
+            } else {
+              showToast('Theme unlocked & equipped!');
+            }
           }}
         />
       )}
@@ -786,6 +1009,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  clearPendingLevelTimers();
                   gameAudio.playUi();
                   setScreen('LEVELS');
                   setOverlay('NONE');
@@ -810,6 +1034,7 @@ export default function App() {
                   className="mt-1 font-mono-num text-[11px] font-medium leading-none"
                   style={{ color: theme.textSecondary }}
                 >
+                  {level.id > 100 ? `World ${getWorldForLevel(level.id).id} · ` : ''}
                   {level.tierLabel} · {level.size}×{level.size}
                   {bestForCurrentLevel > 0 ? ` · Best ${bestForCurrentLevel}` : ''}
                 </p>
@@ -878,7 +1103,22 @@ export default function App() {
           </header>
 
           {/* Center Interactive Game Board */}
-          <main className="flex flex-1 flex-col items-center justify-center px-3 py-2">
+          <main className="relative flex flex-1 flex-col items-center justify-center px-3 py-2">
+            {combo >= 3 && overlay === 'NONE' && (
+              <div
+                key={combo}
+                className="anim-combo pointer-events-none fixed left-1/2 top-24 z-30 rounded-full px-3 py-1 font-mono-num text-xs font-extrabold shadow-sm [@media(max-height:500px)]:top-16"
+                style={{
+                  backgroundColor: theme.surfaceBg,
+                  color: theme.gold,
+                  border: `1px solid ${theme.gold}66`,
+                }}
+                aria-live="polite"
+              >
+                {combo}× Combo!
+              </div>
+            )}
+
             <GameBoard
               size={level.size}
               tiles={tiles}
@@ -891,16 +1131,32 @@ export default function App() {
               levelKey={`${level.id}-${attemptKey}`}
             />
 
-            {/* Tutorial Strip (Level 1 only until first arrow cleared) */}
-            {level.id === 1 && !save.tutorialSeen && (
+            {/* Interactive 2-Step Tutorial Strip (Level 1 only until complete or dismissed) */}
+            {level.id === 1 && tutorialStep < 2 && (
               <div
-                className="mt-4 max-w-sm rounded-2xl px-4 py-2.5 text-center text-xs font-medium"
+                className="mt-4 flex max-w-sm items-center justify-between gap-3 rounded-2xl px-4 py-2.5 text-left text-xs font-medium [@media(max-height:500px)]:mt-2 [@media(max-height:500px)]:py-1.5"
                 style={{
                   backgroundColor: theme.accentSoft,
                   color: theme.accent,
                 }}
               >
-                Tap the highlighted arrow — its path to the edge is clear! Clear all arrows to win.
+                <span>
+                  {tutorialStep === 0
+                    ? 'Step 1/2: Tap the glowing arrow — its path to the edge is clear!'
+                    : 'Step 2/2: Great! That unblocked a new path. Tap the glowing arrow next.'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTutorialStep(2);
+                    setHintTileId(null);
+                    setSave((prev) => ({ ...prev, tutorialSeen: true }));
+                  }}
+                  className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-bold cursor-pointer"
+                  style={{ backgroundColor: theme.accent, color: theme.accentText }}
+                >
+                  Got it
+                </button>
               </div>
             )}
           </main>
@@ -1027,7 +1283,7 @@ export default function App() {
         <LevelCompleteModal
           theme={theme}
           result={completionResult}
-          hasNext={level.id < TOTAL_LEVELS}
+          hasNext={level.id < IMPLEMENTED_LEVELS}
           adBusy={adBusy}
           bonusClaimed={levelBonusClaimed}
           onWatchAdBonus={handleRewardedBonusCoins}
@@ -1072,7 +1328,19 @@ export default function App() {
       {showHowToModal && (
         <HowToPlayModal
           theme={theme}
+          onReplayTutorial={() => {
+            setShowHowToModal(false);
+            startLevel(1, true);
+          }}
           onClose={() => setShowHowToModal(false)}
+        />
+      )}
+
+      {showAchievementsModal && (
+        <AchievementsModal
+          theme={theme}
+          save={save}
+          onClose={() => setShowAchievementsModal(false)}
         />
       )}
 

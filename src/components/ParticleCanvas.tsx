@@ -111,8 +111,19 @@ export const ParticleCanvas = React.forwardRef<ParticleHandle>((_, ref) => {
     };
   }, []);
 
+  const MAX_PARTICLES = 160;
+  const prefersReducedMotion = () =>
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const pushParticle = (p: Particle) => {
+    const list = particlesRef.current;
+    if (list.length >= MAX_PARTICLES) list.shift();
+    list.push(p);
+  };
+
   useImperativeHandle(ref, () => ({
     emitExit(x, y, dir, color) {
+      if (prefersReducedMotion()) return;
       const dirAngle =
         dir === Direction.Up
           ? -Math.PI / 2
@@ -125,7 +136,7 @@ export const ParticleCanvas = React.forwardRef<ParticleHandle>((_, ref) => {
         const spread = (Math.random() - 0.5) * 1.1;
         const speed = 90 + Math.random() * 190;
         const angle = dirAngle + spread;
-        particlesRef.current.push({
+        pushParticle({
           x: x + (Math.random() - 0.5) * 10,
           y: y + (Math.random() - 0.5) * 10,
           vx: Math.cos(angle) * speed,
@@ -144,10 +155,11 @@ export const ParticleCanvas = React.forwardRef<ParticleHandle>((_, ref) => {
       startLoop();
     },
     emitBlocked(x, y, color) {
+      if (prefersReducedMotion()) return;
       for (let i = 0; i < 6; i++) {
         const angle = (Math.PI * 2 * i) / 6 + Math.random() * 0.4;
         const speed = 40 + Math.random() * 75;
-        particlesRef.current.push({
+        pushParticle({
           x,
           y,
           vx: Math.cos(angle) * speed,
@@ -166,6 +178,7 @@ export const ParticleCanvas = React.forwardRef<ParticleHandle>((_, ref) => {
       startLoop();
     },
     emitConfetti() {
+      if (prefersReducedMotion()) return;
       const colors = ['#2563EB', '#0D9488', '#E11D48', '#F59E0B', '#8B5CF6', '#10B981'];
       const w = window.innerWidth;
       const h = window.innerHeight;
@@ -175,7 +188,7 @@ export const ParticleCanvas = React.forwardRef<ParticleHandle>((_, ref) => {
         const y = h * 0.55;
         const vx = (fromLeft ? 1 : -1) * (90 + Math.random() * 260);
         const vy = -(260 + Math.random() * 340);
-        particlesRef.current.push({
+        pushParticle({
           x,
           y,
           vx,
