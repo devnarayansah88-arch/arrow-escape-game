@@ -1,6 +1,6 @@
 {
   "name": "Arrow Escape – Mind Challenge",
-  "description": "Tap directional arrows in the right order to clear 100 handcrafted, verified logic puzzles across 4x4 to 10x10 grids.",
+  "description": "Tap directional arrows in the right order to clear 150 handcrafted, verified logic puzzles across 4x4 to 10x10 grids.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

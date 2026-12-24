@@ -2,7 +2,7 @@
 const BUILD_VERSION = '__BUILD_VERSION__';
 const STATIC_CACHE = `arrow-escape-static-${BUILD_VERSION}`;
 const RUNTIME_CACHE = `arrow-escape-runtime-${BUILD_VERSION}`;
-const MAX_RUNTIME_ENTRIES = 60;
+const MAX_RUNTIME_ENTRIES = 80;
 
 // All core precache URLs resolve directly with HTTP 200 (no redirects) on Cloudflare Pages.
 const CORE_PRECACHE = [
@@ -203,9 +203,8 @@ self.addEventListener('fetch', (event) => {
           const response = await fetch(request);
           if (isCacheableResponse(response)) {
             const clean = await normalizeResponse(response);
-            const targetCache = url.pathname.startsWith('/assets/')
-              ? STATIC_CACHE
-              : RUNTIME_CACHE;
+            const isCorePrecached = PRECACHE_URLS.includes(url.pathname);
+            const targetCache = isCorePrecached ? STATIC_CACHE : RUNTIME_CACHE;
             const cache = await caches.open(targetCache);
             await cache.put(request, clean.clone());
             if (targetCache === RUNTIME_CACHE) {

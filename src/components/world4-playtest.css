@@ -1,0 +1,66 @@
+@import "tailwindcss/theme.css";
+@import "tailwindcss/utilities.css" source(none);
+@source "./MechanicBoard.tsx";
+@source "./World4PlaytestHarness.tsx";
+
+/* Logic Storm isolated dev-only animations (compositor-only) */
+@keyframes ls-portal-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes ls-hint-glow {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.9;
+  }
+}
+
+@keyframes ls-invalid-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-4px, 0, 0); }
+  40% { transform: translate3d(4px, 0, 0); }
+  60% { transform: translate3d(-3px, 0, 0); }
+  80% { transform: translate3d(2px, 0, 0); }
+}
+
+.ls-portal-ring {
+  animation: ls-portal-spin 10s linear infinite;
+  will-change: transform;
+}
+
+.ls-hint-pulse {
+  animation: ls-hint-glow 950ms ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.ls-invalid-shake {
+  animation: ls-invalid-shake 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ls-gate-panel {
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease-out;
+  transform-origin: top center;
+}
+
+.ls-blocker-token {
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ls-portal-ring,
+  .ls-hint-pulse,
+  .ls-invalid-shake {
+    animation: none !important;
+  }
+
+  .ls-gate-panel,
+  .ls-blocker-token {
+    transition: none !important;
+  }
+}

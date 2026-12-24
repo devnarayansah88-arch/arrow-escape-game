@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@source not "./components/MechanicBoard.tsx";
+@source not "./components/World4PlaytestHarness.tsx";
 
 @layer base {
   :root {
@@ -92,21 +94,10 @@
   80% { transform: translate3d(3px, 0, 0); }
 }
 
-@keyframes arrow-exit-up {
+@keyframes arrow-exit-ray {
   0% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
-  100% { transform: translate3d(0, -180%, 0) scale(0.86); opacity: 0; }
-}
-@keyframes arrow-exit-right {
-  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
-  100% { transform: translate3d(180%, 0, 0) scale(0.86); opacity: 0; }
-}
-@keyframes arrow-exit-down {
-  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
-  100% { transform: translate3d(0, 180%, 0) scale(0.86); opacity: 0; }
-}
-@keyframes arrow-exit-left {
-  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
-  100% { transform: translate3d(-180%, 0, 0) scale(0.86); opacity: 0; }
+  82% { opacity: 1; }
+  100% { transform: translate3d(var(--exit-x, 0px), var(--exit-y, 0px), 0) scale(0.92); opacity: 0; }
 }
 
 @keyframes arrow-bump-up {
@@ -189,16 +180,21 @@
 
 .anim-hint {
   animation: hint-pulse 950ms ease-in-out infinite;
+  will-change: transform, opacity;
 }
 
 .anim-blocker {
   animation: blocker-shake 280ms ease-in-out;
 }
 
-.anim-exit-0 { animation: arrow-exit-up 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; will-change: transform, opacity; }
-.anim-exit-1 { animation: arrow-exit-right 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; will-change: transform, opacity; }
-.anim-exit-2 { animation: arrow-exit-down 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; will-change: transform, opacity; }
-.anim-exit-3 { animation: arrow-exit-left 240ms cubic-bezier(0.4, 0, 1, 1) forwards; pointer-events: none; will-change: transform, opacity; }
+.anim-exit-0,
+.anim-exit-1,
+.anim-exit-2,
+.anim-exit-3 {
+  animation: arrow-exit-ray 260ms cubic-bezier(0.32, 0.08, 0.72, 1) forwards;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
 
 .anim-bump-0 { animation: arrow-bump-up 260ms cubic-bezier(0.22, 1, 0.36, 1); }
 .anim-bump-1 { animation: arrow-bump-right 260ms cubic-bezier(0.22, 1, 0.36, 1); }
@@ -217,6 +213,29 @@
   animation: combo-pop 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes coin-float {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.88);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1.04);
+  }
+  80% {
+    opacity: 1;
+    transform: translate(-50%, -18px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -28px) scale(0.95);
+  }
+}
+
+.anim-coin-float {
+  animation: coin-float 950ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .anim-screen,
   .anim-modal,
@@ -226,6 +245,7 @@
   .anim-spawn,
   .anim-star-pop,
   .anim-combo,
+  .anim-coin-float,
   .anim-bump-0,
   .anim-bump-1,
   .anim-bump-2,

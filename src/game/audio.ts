@@ -8,20 +8,83 @@ class GameAudioEngine {
   private musicEnabled = false;
   private hapticsEnabled = true;
   private forceMuted = false;
+  private hiddenByLifecycle = false;
+  private lifecycleAttached = false;
   private musicTimer: number | null = null;
   private musicStep = 0;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
     }
-    if (this.ctx.state === 'suspended') {
+    this.attachLifecycleListeners();
+    if (!this.hiddenByLifecycle && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  private handleVisibilityChange = (): void => {
+    if (typeof document === 'undefined') return;
+    if (document.hidden) {
+      this.suspendForBackground();
+    } else {
+      this.resumeFromBackground();
+    }
+  };
+
+  private handlePageHide = (): void => {
+    this.suspendForBackground();
+  };
+
+  private handlePageShow = (): void => {
+    if (typeof document === 'undefined' || !document.hidden) {
+      this.resumeFromBackground();
+    }
+  };
+
+  attachLifecycleListeners(): void {
+    if (this.lifecycleAttached || typeof window === 'undefined' || typeof document === 'undefined') {
+      return;
+    }
+    this.lifecycleAttached = true;
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    window.addEventListener('pagehide', this.handlePageHide);
+    window.addEventListener('pageshow', this.handlePageShow);
+  }
+
+  detachLifecycleListeners(): void {
+    if (!this.lifecycleAttached || typeof window === 'undefined' || typeof document === 'undefined') {
+      return;
+    }
+    this.lifecycleAttached = false;
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    window.removeEventListener('pagehide', this.handlePageHide);
+    window.removeEventListener('pageshow', this.handlePageShow);
+  }
+
+  suspendForBackground(): void {
+    this.hiddenByLifecycle = true;
+    this.stopMusic();
+    if (this.ctx && this.ctx.state === 'running') {
+      this.ctx.suspend().catch(() => {});
+    }
+  }
+
+  resumeFromBackground(): void {
+    this.hiddenByLifecycle = false;
+    if (this.forceMuted) return;
+    if (this.ctx && this.ctx.state === 'suspended' && (this.sfxEnabled || this.musicEnabled)) {
+      this.ctx.resume().catch(() => {});
+    }
+    if (this.musicEnabled && !this.forceMuted) {
+      this.startMusic();
+    }
   }
 
   configure(opts: { sfxEnabled: boolean; musicEnabled: boolean; hapticsEnabled: boolean }): void {
@@ -29,7 +92,7 @@ class GameAudioEngine {
     this.hapticsEnabled = opts.hapticsEnabled;
     const prevMusic = this.musicEnabled;
     this.musicEnabled = opts.musicEnabled;
-    if (this.forceMuted) {
+    if (this.forceMuted || this.hiddenByLifecycle) {
       this.stopMusic();
       return;
     }
@@ -45,13 +108,21 @@ class GameAudioEngine {
     this.forceMuted = muted;
     if (muted) {
       this.stopMusic();
-    } else if (this.musicEnabled) {
-      this.startMusic();
+      if (this.ctx && this.ctx.state === 'running') {
+        this.ctx.suspend().catch(() => {});
+      }
+    } else if (!this.hiddenByLifecycle) {
+      if (this.ctx && this.ctx.state === 'suspended' && (this.sfxEnabled || this.musicEnabled)) {
+        this.ctx.resume().catch(() => {});
+      }
+      if (this.musicEnabled) {
+        this.startMusic();
+      }
     }
   }
 
   unlock(): void {
-    if (this.forceMuted) return;
+    if (this.forceMuted || this.hiddenByLifecycle) return;
     this.ensureContext();
     if (this.musicEnabled && this.musicTimer === null) {
       this.startMusic();
@@ -59,7 +130,7 @@ class GameAudioEngine {
   }
 
   vibrate(pattern: number | number[]): void {
-    if (!this.hapticsEnabled || this.forceMuted) return;
+    if (!this.hapticsEnabled || this.forceMuted || this.hiddenByLifecycle) return;
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       try {
         navigator.vibrate(pattern);
@@ -67,6 +138,10 @@ class GameAudioEngine {
         // Ignore on unsupported devices
       }
     }
+  }
+
+  isMusicTimerActive(): boolean {
+    return this.musicTimer !== null;
   }
 
   private tone(
@@ -77,7 +152,7 @@ class GameAudioEngine {
     endFreq?: number,
     delay = 0
   ): void {
-    if (!this.sfxEnabled || this.forceMuted) return;
+    if (!this.sfxEnabled || this.forceMuted || this.hiddenByLifecycle) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
 
@@ -96,6 +171,14 @@ class GameAudioEngine {
 
     osc.connect(gain);
     gain.connect(ctx.destination);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // Already disconnected
+      }
+    };
     osc.start(now);
     osc.stop(now + duration + 0.02);
   }
@@ -150,7 +233,15 @@ class GameAudioEngine {
   }
 
   startMusic(): void {
-    if (!this.musicEnabled || this.forceMuted || this.musicTimer !== null || typeof window === 'undefined') return;
+    if (
+      !this.musicEnabled ||
+      this.forceMuted ||
+      this.hiddenByLifecycle ||
+      this.musicTimer !== null ||
+      typeof window === 'undefined'
+    ) {
+      return;
+    }
     // Gentle warm ambient pentatonic progression
     const pattern = [
       261.63, 329.63, 392.0, 493.88,
@@ -159,13 +250,19 @@ class GameAudioEngine {
       246.94, 293.66, 392.0, 493.88,
     ];
     const playStep = () => {
-      if (!this.musicEnabled || this.forceMuted) {
+      if (!this.musicEnabled || this.forceMuted || this.hiddenByLifecycle) {
         this.stopMusic();
         return;
       }
-      if (typeof document !== 'undefined' && document.hidden) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        this.stopMusic();
+        return;
+      }
       const ctx = this.ctx;
-      if (!ctx || ctx.state !== 'running') return;
+      if (!ctx || ctx.state !== 'running') {
+        this.stopMusic();
+        return;
+      }
 
       const freq = pattern[this.musicStep % pattern.length];
       this.musicStep++;
@@ -179,12 +276,22 @@ class GameAudioEngine {
       gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.95);
       osc.connect(gain);
       gain.connect(ctx.destination);
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {
+          // Already disconnected
+        }
+      };
       osc.start(now);
       osc.stop(now + 1.0);
     };
 
     playStep();
-    this.musicTimer = window.setInterval(playStep, 720);
+    if (this.ctx && this.ctx.state === 'running') {
+      this.musicTimer = window.setInterval(playStep, 720);
+    }
   }
 
   stopMusic(): void {

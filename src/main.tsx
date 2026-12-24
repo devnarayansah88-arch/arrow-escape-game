@@ -1,13 +1,46 @@
+import React, { Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 
-createRoot(document.getElementById('root')!).render(<App />);
+const root = createRoot(document.getElementById('root')!);
+
+const shouldMountDevPlaytest =
+  import.meta.env.DEV &&
+  typeof window !== 'undefined' &&
+  (new URLSearchParams(window.location.search).get('playtest') === 'world4' ||
+    window.location.hash === '#playtest-world4');
+
+if (shouldMountDevPlaytest) {
+  const World4PlaytestHarness = React.lazy(() => import('./components/World4PlaytestHarness.tsx'));
+  root.render(
+    <ErrorBoundary>
+      <Suspense
+        fallback={
+          <div className="flex min-h-full items-center justify-center bg-[#050E1F] text-xs font-semibold text-cyan-200">
+            Loading World 4 Playtest...
+          </div>
+        }
+      >
+        <World4PlaytestHarness />
+      </Suspense>
+    </ErrorBoundary>
+  );
+} else {
+  root.render(
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
+  );
+}
 
 let swRegistrationStarted = false;
 
 function isAllowedOriginForSW(): boolean {
-  const { protocol, hostname } = window.location;
+  const { protocol, hostname, pathname } = window.location;
+  if (/(?:^|\.)crazygames\.com$/i.test(hostname)) return false;
+  if (pathname !== '/' && pathname !== '/index.html') return false;
   const isLocalhost =
     hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
   return protocol === 'https:' || isLocalhost;

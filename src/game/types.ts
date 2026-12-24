@@ -1,3 +1,5 @@
+import type { GameModesSaveData } from './modes/types';
+
 export enum Direction {
   Up = 0,
   Right = 1,
@@ -11,6 +13,7 @@ export type Screen =
   | 'SPLASH'
   | 'MENU'
   | 'LEVELS'
+  | 'MODES'
   | 'THEMES'
   | 'GAME'
   | 'SETTINGS';
@@ -73,19 +76,56 @@ export interface PlayerStats {
   fastClears: number;
 }
 
+export interface CoinTransaction {
+  id: string;
+  ts: number;
+  type: 'earn' | 'spend';
+  amount: number;
+  source: string;
+  label: string;
+}
+
+export interface DailyChallengeDef {
+  id: string;
+  type: 'clear_levels' | 'no_hints' | 'low_mistakes';
+  title: string;
+  description: string;
+  target: number;
+  rewardCoins: number;
+}
+
+export interface DailyChallengeState {
+  dateKey: string; // YYYY-MM-DD
+  progress: Record<string, number>;
+  claimedIds: string[];
+  allCompletedAwarded?: boolean;
+}
+
 export interface SaveData {
-  unlockedLevel: number; // 1..100
+  schemaVersion?: number; // 2
+  unlockedLevel: number; // 1..150
   coins: number;
+  totalCoinsEarned?: number;
   progress: Record<number, LevelProgress>;
   unlockedThemes: string[];
   activeThemeId: string;
+  unlockedSkins?: string[];
+  activeSkinId?: string;
   settings: GameSettings;
   tutorialSeen: boolean;
   lastDailyClaimDate: string | null; // YYYY-MM-DD
+  lastDailyClaimTimestamp?: number;
   dailyStreak: number; // 0..7
   freeHints: number;
   achievements?: string[];
   stats?: PlayerStats;
+  transactions?: CoinTransaction[];
+  claimedRewardKeys?: string[];
+  dailyChallengeState?: DailyChallengeState;
+  dailyChallengesTotalCompleted?: number;
+  dailyChallengesCompletedDays?: number;
+  lastDailyChallengeAllCompleteDate?: string | null;
+  modeData?: GameModesSaveData;
 }
 
 export interface ThemePalette {
@@ -94,6 +134,8 @@ export interface ThemePalette {
   description: string;
   cost: number;
   isDark: boolean;
+  unlockAchievementId?: string;
+  unlockLabel?: string;
   canvasBg: string;
   surfaceBg: string;
   surfaceBorder: string;
@@ -112,6 +154,18 @@ export interface ThemePalette {
   arrows: Record<Direction, { fill: string; shade: string; icon: string }>;
 }
 
+export type ArrowSkinId = 'classic' | 'neon' | 'crystal' | 'fire' | 'electric' | 'golden';
+
+export interface ArrowSkinDef {
+  id: ArrowSkinId;
+  name: string;
+  description: string;
+  cost: number;
+  unlockAchievementId?: string;
+  unlockLabel?: string;
+  glowColor?: string;
+}
+
 export interface UndoSnapshot {
   removedIds: number[];
   moves: number;
@@ -128,6 +182,7 @@ export interface CompletionResult {
   mistakes: number;
   coinsEarned: number;
   firstClearBonus: number;
+  threeStarBonus?: number;
   newAchievements?: string[];
   perfectClear?: boolean;
   noHintClear?: boolean;

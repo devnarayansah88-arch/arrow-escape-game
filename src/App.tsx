@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Clock,
   Coins,
   Heart,
   Infinity as InfinityIcon,
@@ -12,57 +11,77 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { GameBoard } from './components/GameBoard';
-import {
-  AchievementsModal,
-  DailyRewardModal,
-  GameOverModal,
-  HowToPlayModal,
-  LevelCompleteModal,
-  PauseModal,
-} from './components/Overlays';
+import { GameTimer } from './components/GameTimer';
 import { ParticleCanvas, ParticleHandle } from './components/ParticleCanvas';
+import { MainMenuScreen, SplashScreen } from './components/SplashAndMenu';
 import {
-  LevelSelectScreen,
-  MainMenuScreen,
-  SettingsScreen,
-  SplashScreen,
-  ThemesScreen,
-} from './components/Screens';
-import { evaluateNewAchievements } from './game/achievements';
+  applyAchievementsAtomic,
+  computeLevelCompletion,
+  evaluateNewAchievements,
+} from './game/achievements';
 import { gameAudio } from './game/audio';
+import { checkArrowPath, createTilesFromLevel, findBestHint } from './game/boardRules';
 import { crazyGames } from './game/crazygames';
+import { claimDailyChallenge, claimDailyLogin } from './game/dailyChallenges';
 import {
-  checkArrowPath,
-  createTilesFromLevel,
-  findBestHint,
-  getLevel,
-} from './game/levels';
-import { getCachedLevel, loadLevel, preloadWorld } from './game/levelLoader';
+  earnCoins,
+  HINT_COST,
+  purchaseCosmetic,
+  REVIVE_COST,
+  REWARDED_COIN_BONUS,
+  spendCoins,
+} from './game/economy';
+import { getCachedLevel, loadLevel, preloadLevelChunk, preloadWorld } from './game/levelLoader';
 import { IMPLEMENTED_LEVELS, getWorldForLevel } from './game/worlds';
 import {
   canClaimDaily,
   createDefaultSave,
   getNextDailyRewardInfo,
-  getTodayKey,
   loadSave,
   persistSave,
 } from './game/storage';
-import { getThemeById } from './game/themes';
+import { getSkinById, getThemeById, getThemeConfettiPalette } from './game/themes';
 import {
   ArrowTile,
   CompletionResult,
   GameOverlay,
   GameSettings,
+  LevelDef,
   SaveData,
   Screen,
   UndoSnapshot,
 } from './game/types';
 
+// Lazy-loaded non-boot screens, board, and modals (shared Overlays chunk loads on demand)
+const GameBoard = lazy(() => import('./components/GameBoard'));
+const LevelSelectScreen = lazy(() => import('./components/LevelSelectScreen'));
+const ThemesScreen = lazy(() => import('./components/ThemesScreen'));
+const SettingsScreen = lazy(() => import('./components/SettingsScreen'));
+const RewardsModal = lazy(() =>
+  import('./components/RewardsModal').then((m) => ({ default: m.RewardsModal }))
+);
+const PauseModal = lazy(() =>
+  import('./components/Overlays').then((m) => ({ default: m.PauseModal }))
+);
+const LevelCompleteModal = lazy(() =>
+  import('./components/Overlays').then((m) => ({ default: m.LevelCompleteModal }))
+);
+const GameOverModal = lazy(() =>
+  import('./components/Overlays').then((m) => ({ default: m.GameOverModal }))
+);
+const HowToPlayModal = lazy(() =>
+  import('./components/Overlays').then((m) => ({ default: m.HowToPlayModal }))
+);
+const AchievementsModal = lazy(() =>
+  import('./components/Overlays').then((m) => ({ default: m.AchievementsModal }))
+);
+const ModesHubScreen = lazy(() => import('./components/modes/ModesHubScreen'));
+const ModeGameShell = lazy(() => import('./components/modes/ModeGameShell'));
+const TimeAttackShell = lazy(() => import('./components/modes/TimeAttackShell'));
+const SurvivalShell = lazy(() => import('./components/modes/SurvivalShell'));
+const BossChallengeShell = lazy(() => import('./components/modes/BossChallengeShell'));
+
 const MAX_HEARTS = 3;
-const HINT_COST = 25;
-const REVIVE_COST = 50;
-const REWARDED_COIN_BONUS = 25;
 const MIDGAME_LEVEL_INTERVAL = 3;
 
 interface BeforeInstallPromptEvent extends Event {
@@ -70,11 +89,15 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
-function formatTime(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${m}:${String(s).padStart(2, '0')}`;
-}
+const ScreenFallback: React.FC<{ bg: string; color: string }> = ({ bg, color }) => (
+  <div
+    className="flex min-h-full w-full items-center justify-center p-6 text-xs font-semibold"
+    style={{ backgroundColor: bg, color }}
+    aria-busy="true"
+  >
+    <span className="opacity-70">Loading...</span>
+  </div>
+);
 
 export default function App() {
   const [save, setSave] = useState<SaveData>(() => loadSave());
@@ -84,20 +107,27 @@ export default function App() {
   const [showDailyModal, setShowDailyModal] = useState(false);
   const [showHowToModal, setShowHowToModal] = useState(false);
   const [showAchievementsModal, setShowAchievementsModal] = useState(false);
+  const [modesStageIndex, setModesStageIndex] = useState<number | null>(null);
+  const [modesSubView, setModesSubView] = useState<'root' | 'limited_moves' | 'time_attack' | 'boss_challenge'>('root');
+  const [activeTimeAttackTier, setActiveTimeAttackTier] = useState<'easy' | 'normal' | 'hard' | null>(null);
+  const [activeSurvival, setActiveSurvival] = useState(false);
+  const [activeBossId, setActiveBossId] = useState<'guardian' | 'trickster' | 'overlord' | null>(null);
+  const [modesGameplayActive, setModesGameplayActive] = useState(false);
   const [tutorialStep, setTutorialStep] = useState<0 | 1 | 2>(0);
   const [toast, setToast] = useState<string | null>(null);
+  const [coinPop, setCoinPop] = useState<{ key: number; delta: number } | null>(null);
 
-  // Active level state
+  // Active level state (loaded lazily on demand — zero prototype data required at boot)
   const [levelId, setLevelId] = useState<number>(1);
+  const [activeLevel, setActiveLevel] = useState<LevelDef | null>(null);
   const [attemptKey, setAttemptKey] = useState<number>(0);
-  const [tiles, setTiles] = useState<ArrowTile[]>(() => createTilesFromLevel(getLevel(1)));
+  const [tiles, setTiles] = useState<ArrowTile[]>([]);
   const [exitingIds, setExitingIds] = useState<Set<number>>(() => new Set());
   const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
   const [moves, setMoves] = useState<number>(0);
   const [mistakes, setMistakes] = useState<number>(0);
   const [maxHearts, setMaxHearts] = useState<number>(MAX_HEARTS);
   const [hintsUsed, setHintsUsed] = useState<number>(0);
-  const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [combo, setCombo] = useState<number>(0);
   const [hintTileId, setHintTileId] = useState<number | null>(null);
   const [blockedEffect, setBlockedEffect] = useState<{
@@ -117,23 +147,39 @@ export default function App() {
   // CrazyGames SDK state
   const [platformMuted, setPlatformMuted] = useState<boolean>(() => crazyGames.isPlatformMuted());
   const [adBusy, setAdBusy] = useState<boolean>(false);
+  const [adsAvailable, setAdsAvailable] = useState<boolean>(() => crazyGames.isAdSupported());
   const [levelBonusClaimed, setLevelBonusClaimed] = useState<boolean>(false);
 
   const particlesRef = useRef<ParticleHandle | null>(null);
   const blockedTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const coinPopTimerRef = useRef<number | null>(null);
   const completeTimerRef = useRef<number | null>(null);
   const gameOverTimerRef = useRef<number | null>(null);
   const exitTimersRef = useRef<number[]>([]);
   const completedLockRef = useRef<boolean>(false);
   const exitingIdsRef = useRef<Set<number>>(new Set());
+  const preMuteRef = useRef<{ sfxEnabled: boolean; musicEnabled: boolean }>({
+    sfxEnabled: true,
+    musicEnabled: false,
+  });
+  const [isPageVisible, setIsPageVisible] = useState<boolean>(() =>
+    typeof document === 'undefined' ? true : !document.hidden
+  );
+  const saveRef = useRef<SaveData>(save);
+  saveRef.current = save;
+  const modeBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const comboAchGrantedRef = useRef<boolean>(
+    (save.achievements ?? []).includes('combo_chain')
+  );
+  if ((save.achievements ?? []).includes('combo_chain')) {
+    comboAchGrantedRef.current = true;
+  }
 
-  const [worldLoadTick, setWorldLoadTick] = useState(0);
+  const elapsedRef = useRef<number>(0);
   const theme = useMemo(() => getThemeById(save.activeThemeId), [save.activeThemeId]);
-  const level = useMemo(() => {
-    void worldLoadTick;
-    return getCachedLevel(levelId) ?? getLevel(1);
-  }, [levelId, worldLoadTick]);
+  const activeSkin = useMemo(() => getSkinById(save.activeSkinId), [save.activeSkinId]);
+  const level = activeLevel;
   const remainingCount = useMemo(
     () => tiles.filter((t) => !t.removed).length,
     [tiles]
@@ -165,7 +211,12 @@ export default function App() {
     const unsubscribeMute = crazyGames.subscribeMuteAudio((muted) => {
       if (active) setPlatformMuted(muted);
     });
-    crazyGames.init().catch(() => {});
+    crazyGames
+      .init()
+      .then(() => {
+        if (active) setAdsAvailable(crazyGames.isAdSupported());
+      })
+      .catch(() => {});
     return () => {
       active = false;
       unsubscribeMute();
@@ -181,21 +232,52 @@ export default function App() {
     }
   }, [screen]);
 
-  // Track exact active gameplay start/stop events for CrazyGames
+  // Track visibilitychange / pagehide so audio & CrazyGames gameplay pause cleanly
   useEffect(() => {
-    const isPlaying =
-      screen === 'GAME' &&
-      overlay === 'NONE' &&
-      !adBusy &&
-      !showDailyModal &&
-      !showHowToModal &&
-      !showAchievementsModal;
-    if (isPlaying) {
+    gameAudio.attachLifecycleListeners();
+    const onVisibility = () => {
+      setIsPageVisible(!document.hidden);
+    };
+    const onPageHide = () => {
+      setIsPageVisible(false);
+      crazyGames.gameplayStop();
+    };
+    const onPageShow = () => {
+      setIsPageVisible(!document.hidden);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
+      gameAudio.detachLifecycleListeners();
+    };
+  }, []);
+
+  const isGameplayActive =
+    isPageVisible &&
+    !adBusy &&
+    !showDailyModal &&
+    !showHowToModal &&
+    !showAchievementsModal &&
+    ((screen === 'GAME' && overlay === 'NONE') ||
+      (screen === 'MODES' &&
+        (modesStageIndex !== null ||
+          activeTimeAttackTier !== null ||
+          activeSurvival ||
+          activeBossId !== null) &&
+        modesGameplayActive));
+
+  // Track exact active gameplay start/stop events for CrazyGames (deduplicated by bridge)
+  useEffect(() => {
+    if (isGameplayActive) {
       crazyGames.gameplayStart();
     } else {
       crazyGames.gameplayStop();
     }
-  }, [screen, overlay, adBusy, showDailyModal, showHowToModal, showAchievementsModal]);
+  }, [isGameplayActive]);
 
   // Sync mobile status bar theme color
   useEffect(() => {
@@ -237,35 +319,30 @@ export default function App() {
     };
   }, []);
 
-  // Active gameplay timer (pauses automatically on pause, modals, hidden tab, or ads)
+  // Quietly prefetch the continue-level chunk and GameBoard once on the Main Menu
   useEffect(() => {
-    if (
-      screen !== 'GAME' ||
-      overlay !== 'NONE' ||
-      adBusy ||
-      showDailyModal ||
-      showHowToModal ||
-      showAchievementsModal
-    ) {
-      return;
+    if (screen !== 'MENU') return;
+    const targetId = Math.max(1, Math.min(IMPLEMENTED_LEVELS, saveRef.current.unlockedLevel));
+    const t = window.setTimeout(() => {
+      preloadLevelChunk(targetId).catch(() => {});
+      void import('./components/GameBoard');
+    }, 150);
+    return () => window.clearTimeout(t);
+  }, [screen]);
+
+  const cancelGameOverTimer = useCallback(() => {
+    if (gameOverTimerRef.current !== null) {
+      window.clearTimeout(gameOverTimerRef.current);
+      gameOverTimerRef.current = null;
     }
-    const interval = window.setInterval(() => {
-      if (!document.hidden) {
-        setElapsedSec((prev) => prev + 1);
-      }
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [screen, overlay, adBusy, showDailyModal, showHowToModal, showAchievementsModal]);
+  }, []);
 
   const clearPendingLevelTimers = useCallback(() => {
     if (completeTimerRef.current !== null) {
       window.clearTimeout(completeTimerRef.current);
       completeTimerRef.current = null;
     }
-    if (gameOverTimerRef.current !== null) {
-      window.clearTimeout(gameOverTimerRef.current);
-      gameOverTimerRef.current = null;
-    }
+    cancelGameOverTimer();
     if (blockedTimerRef.current !== null) {
       window.clearTimeout(blockedTimerRef.current);
       blockedTimerRef.current = null;
@@ -274,13 +351,14 @@ export default function App() {
       exitTimersRef.current.forEach((id) => window.clearTimeout(id));
       exitTimersRef.current = [];
     }
-  }, []);
+  }, [cancelGameOverTimer]);
 
   // Clean up timers on unmount
   useEffect(() => {
     return () => {
       clearPendingLevelTimers();
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      if (coinPopTimerRef.current !== null) window.clearTimeout(coinPopTimerRef.current);
       gameAudio.stopMusic();
     };
   }, [clearPendingLevelTimers]);
@@ -289,6 +367,13 @@ export default function App() {
     setToast(msg);
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2400);
+  }, []);
+
+  const showCoinPop = useCallback((delta: number) => {
+    if (delta === 0) return;
+    setCoinPop({ key: Date.now() + Math.random(), delta });
+    if (coinPopTimerRef.current !== null) window.clearTimeout(coinPopTimerRef.current);
+    coinPopTimerRef.current = window.setTimeout(() => setCoinPop(null), 980);
   }, []);
 
   // Retroactively unlock achievements for players upgrading from an earlier save
@@ -321,11 +406,13 @@ export default function App() {
         preloadWorld(3).catch(() => {});
       }
 
-      const applyLevel = (def: ReturnType<typeof getLevel>) => {
+      const applyLevel = (def: LevelDef) => {
         const freshTiles = createTilesFromLevel(def);
         completedLockRef.current = false;
         exitingIdsRef.current = new Set();
+        elapsedRef.current = 0;
         setLevelId(clamped);
+        setActiveLevel(def);
         setAttemptKey((k) => k + 1);
         setTiles(freshTiles);
         setExitingIds(new Set());
@@ -334,7 +421,6 @@ export default function App() {
         setMistakes(0);
         setMaxHearts(MAX_HEARTS);
         setHintsUsed(0);
-        setElapsedSec(0);
         setCombo(0);
         setBlockedEffect(null);
         setCompletionResult(null);
@@ -363,7 +449,6 @@ export default function App() {
       showToast(`Loading Level ${clamped}...`);
       loadLevel(clamped)
         .then((def) => {
-          setWorldLoadTick((t) => t + 1);
           applyLevel(def);
         })
         .catch(() => {
@@ -375,131 +460,47 @@ export default function App() {
 
   const handleLevelComplete = useCallback(
     (finalMoves: number, finalMistakes: number, finalTime: number, finalHints: number) => {
-      if (completedLockRef.current) return;
+      if (!level || completedLockRef.current) return;
       completedLockRef.current = true;
+      cancelGameOverTimer();
 
       gameAudio.playWin();
-      particlesRef.current?.emitConfetti();
+      particlesRef.current?.emitConfetti(getThemeConfettiPalette(theme));
 
-      const stars =
-        finalMistakes === 0 && finalTime <= level.parTimeSec * 1.45
-          ? 3
-          : finalMistakes <= 1
-            ? 2
-            : 1;
-
-      const timeBonus = Math.max(0, Math.round(500 - finalTime * 4));
-      const perfectBonus = finalMistakes === 0 ? 300 : finalMistakes === 1 ? 150 : 0;
-      const hintPenalty = finalHints * 35;
-      const score = Math.max(100, level.arrowCount * 100 + timeBonus + perfectBonus - hintPenalty);
-
-      const prevProg = save.progress[level.id];
-      const isFirstClear = !prevProg?.completed;
-      const isNewBest = !prevProg || score > prevProg.bestScore;
-      const firstClearBonus = isFirstClear ? level.rewardCoins : 0;
-      const coinsEarned = isFirstClear ? level.rewardCoins + stars * 8 : 6;
-
-      const isPerfect = finalMistakes === 0;
-      const isNoHint = finalHints === 0;
-      const isFastClear = finalTime <= level.parTimeSec * 0.65;
-      const prevStats = save.stats ?? {
-        maxCombo: 0,
-        totalArrowsCleared: 0,
-        perfectLevels: 0,
-        fastClears: 0,
-      };
-      const updatedSaveSnapshot: SaveData = {
-        ...save,
-        unlockedLevel: Math.min(IMPLEMENTED_LEVELS, Math.max(save.unlockedLevel, level.id + 1)),
-        coins: save.coins + coinsEarned,
-        progress: {
-          ...save.progress,
-          [level.id]: {
-            stars: Math.max(prevProg?.stars ?? 0, stars),
-            bestScore: Math.max(prevProg?.bestScore ?? 0, score),
-            bestTimeSec:
-              prevProg && prevProg.bestTimeSec > 0
-                ? Math.min(prevProg.bestTimeSec, finalTime)
-                : finalTime,
-            completed: true,
-            bestMoves:
-              prevProg?.bestMoves && prevProg.bestMoves > 0
-                ? Math.min(prevProg.bestMoves, finalMoves)
-                : finalMoves,
-            perfectClear: Boolean(prevProg?.perfectClear || isPerfect),
-            noHintClear: Boolean(prevProg?.noHintClear || isNoHint),
-          },
-        },
-        stats: {
-          ...prevStats,
-          perfectLevels: prevStats.perfectLevels + (isPerfect ? 1 : 0),
-          fastClears: prevStats.fastClears + (isFastClear ? 1 : 0),
-        },
-      };
-      const newAchievements = evaluateNewAchievements(updatedSaveSnapshot);
-      const achievementBonusCoins = newAchievements.reduce((sum, a) => sum + a.rewardCoins, 0);
-      const newAchIds = newAchievements.map((a) => a.id);
-
-      setSave((prev) => {
-        const existing = prev.progress[level.id];
-        const nextBestStars = Math.max(existing?.stars ?? 0, stars);
-        const nextBestScore = Math.max(existing?.bestScore ?? 0, score);
-        const nextBestTime =
-          existing && existing.bestTimeSec > 0
-            ? Math.min(existing.bestTimeSec, finalTime)
-            : finalTime;
-        const ps = prev.stats ?? {
-          maxCombo: 0,
-          totalArrowsCleared: 0,
-          perfectLevels: 0,
-          fastClears: 0,
-        };
-
-        return {
-          ...prev,
-          unlockedLevel: Math.min(IMPLEMENTED_LEVELS, Math.max(prev.unlockedLevel, level.id + 1)),
-          coins: prev.coins + coinsEarned + achievementBonusCoins,
-          achievements: Array.from(new Set([...(prev.achievements ?? []), ...newAchIds])),
-          progress: {
-            ...prev.progress,
-            [level.id]: {
-              stars: nextBestStars,
-              bestScore: nextBestScore,
-              bestTimeSec: nextBestTime,
-              completed: true,
-              bestMoves:
-                existing?.bestMoves && existing.bestMoves > 0
-                  ? Math.min(existing.bestMoves, finalMoves)
-                  : finalMoves,
-              perfectClear: Boolean(existing?.perfectClear || isPerfect),
-              noHintClear: Boolean(existing?.noHintClear || isNoHint),
-            },
-          },
-          stats: {
-            ...ps,
-            perfectLevels: ps.perfectLevels + (isPerfect ? 1 : 0),
-            fastClears: ps.fastClears + (isFastClear ? 1 : 0),
-          },
-        };
+      const computed = computeLevelCompletion(saveRef.current, level, {
+        finalMoves,
+        finalMistakes,
+        finalTime,
+        finalHints,
+        maxLevelId: IMPLEMENTED_LEVELS,
       });
 
-      if (stars === 3 || level.id === IMPLEMENTED_LEVELS || newAchIds.length > 0) {
+      saveRef.current = computed.nextSave;
+      setSave(computed.nextSave);
+      showCoinPop(computed.coinsEarned);
+
+      if (
+        computed.stars === 3 ||
+        level.id === IMPLEMENTED_LEVELS ||
+        computed.newAchievements.length > 0
+      ) {
         crazyGames.happytime();
       }
 
       setCompletionResult({
         levelId: level.id,
-        stars,
-        score,
-        isNewBest,
+        stars: computed.stars,
+        score: computed.score,
+        isNewBest: computed.isNewBest,
         timeSec: finalTime,
         moves: finalMoves,
         mistakes: finalMistakes,
-        coinsEarned: coinsEarned + achievementBonusCoins,
-        firstClearBonus,
-        newAchievements: newAchIds,
-        perfectClear: isPerfect,
-        noHintClear: isNoHint,
+        coinsEarned: computed.coinsEarned,
+        firstClearBonus: computed.firstClearBonus,
+        threeStarBonus: computed.threeStarBonus,
+        newAchievements: computed.newAchievements,
+        perfectClear: computed.perfectClear,
+        noHintClear: computed.noHintClear,
       });
 
       if (completeTimerRef.current !== null) window.clearTimeout(completeTimerRef.current);
@@ -508,168 +509,221 @@ export default function App() {
         setOverlay('COMPLETE');
       }, 280);
     },
-    [level, save]
+    [cancelGameOverTimer, level, theme, showCoinPop]
   );
 
-  const handleTileTap = useCallback(
-    (tile: ArrowTile, el: HTMLElement) => {
-      if (adBusy || overlay !== 'NONE' || tile.removed || exitingIdsRef.current.has(tile.id)) return;
-      gameAudio.unlock();
+  // Live snapshot ref so handleTileTap keeps a permanently stable identity for React.memo(ArrowCell)
+  const tapContextRef = useRef({
+    adBusy,
+    overlay,
+    tiles,
+    level,
+    moves,
+    combo,
+    mistakes,
+    hintsUsed,
+    hintTileId,
+    tutorialStep,
+    maxHearts,
+    theme,
+    zenMode: save.settings.zenMode,
+    tutorialSeen: save.tutorialSeen,
+    showToast,
+    showCoinPop,
+    handleLevelComplete,
+    cancelGameOverTimer,
+  });
+  tapContextRef.current = {
+    adBusy,
+    overlay,
+    tiles,
+    level,
+    moves,
+    combo,
+    mistakes,
+    hintsUsed,
+    hintTileId,
+    tutorialStep,
+    maxHearts,
+    theme,
+    zenMode: save.settings.zenMode,
+    tutorialSeen: save.tutorialSeen,
+    showToast,
+    showCoinPop,
+    handleLevelComplete,
+    cancelGameOverTimer,
+  };
 
-      const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
+  const handleTileTap = useCallback((tile: ArrowTile, el: HTMLElement) => {
+    const ctx = tapContextRef.current;
+    if (
+      !ctx.level ||
+      ctx.adBusy ||
+      ctx.overlay !== 'NONE' ||
+      completedLockRef.current ||
+      tile.removed ||
+      exitingIdsRef.current.has(tile.id)
+    ) {
+      return;
+    }
+    gameAudio.unlock();
 
-      const check = checkArrowPath(tile, tiles, level.size);
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
 
-      if (check.clear) {
-        const nextMoves = moves + 1;
-        const nextCombo = combo + 1;
-        gameAudio.playClear(combo);
-        particlesRef.current?.emitExit(cx, cy, tile.dir, theme.arrows[tile.dir].fill);
+    const check = checkArrowPath(tile, ctx.tiles, ctx.level.size);
 
-        // Save undo snapshot of currently removed tiles before removing this one
-        const prevRemoved = tiles.filter((t) => t.removed).map((t) => t.id);
-        setUndoStack((prev) => [
-          ...prev.slice(-30),
-          { removedIds: prevRemoved, moves, mistakes },
-        ]);
+    if (check.clear) {
+      const nextMoves = ctx.moves + 1;
+      const nextCombo = ctx.combo + 1;
+      gameAudio.playClear(ctx.combo);
+      particlesRef.current?.emitExit(cx, cy, tile.dir, ctx.theme.arrows[tile.dir].fill);
 
-        setMoves(nextMoves);
-        setCombo(nextCombo);
-        setBlockedEffect(null);
+      // Save undo snapshot of currently removed tiles before removing this one
+      const prevRemoved = ctx.tiles.filter((t) => t.removed).map((t) => t.id);
+      setUndoStack((prev) => [
+        ...prev.slice(-30),
+        { removedIds: prevRemoved, moves: ctx.moves, mistakes: ctx.mistakes },
+      ]);
 
-        // Update live stats & check combo achievement without delaying gameplay
-        const unlocksComboAch =
-          nextCombo >= 6 && !(save.achievements ?? []).includes('combo_chain');
-        setSave((prev) => {
-          const ps = prev.stats ?? {
-            maxCombo: 0,
-            totalArrowsCleared: 0,
-            perfectLevels: 0,
-            fastClears: 0,
-          };
-          const nextMaxCombo = Math.max(ps.maxCombo, nextCombo);
-          const nextTotalCleared = ps.totalArrowsCleared + 1;
-          const shouldGrant =
-            nextCombo >= 6 && !(prev.achievements ?? []).includes('combo_chain');
-          return {
-            ...prev,
-            coins: shouldGrant ? prev.coins + 25 : prev.coins,
-            achievements: shouldGrant
-              ? [...(prev.achievements ?? []), 'combo_chain']
-              : prev.achievements,
-            stats: {
-              ...ps,
-              maxCombo: nextMaxCombo,
-              totalArrowsCleared: nextTotalCleared,
-            },
-          };
+      setMoves(nextMoves);
+      setCombo(nextCombo);
+      setBlockedEffect(null);
+      tapContextRef.current.moves = nextMoves;
+      tapContextRef.current.combo = nextCombo;
+
+      // Update live stats & check combo achievement atomically via saveRef to prevent duplicate awards
+      const prevSave = saveRef.current;
+      const ps = prevSave.stats ?? {
+        maxCombo: 0,
+        totalArrowsCleared: 0,
+        perfectLevels: 0,
+        fastClears: 0,
+      };
+      const alreadyHasCombo =
+        comboAchGrantedRef.current || (prevSave.achievements ?? []).includes('combo_chain');
+      const shouldGrantCombo = nextCombo >= 6 && !alreadyHasCombo;
+      let nextSave: SaveData = {
+        ...prevSave,
+        stats: {
+          ...ps,
+          maxCombo: Math.max(ps.maxCombo, nextCombo),
+          totalArrowsCleared: ps.totalArrowsCleared + 1,
+        },
+      };
+      let grantedComboCoins = 0;
+      if (shouldGrantCombo) {
+        comboAchGrantedRef.current = true;
+        const earnRes = earnCoins(nextSave, {
+          amount: 25,
+          source: 'achievement',
+          label: 'Trophy: Flow State',
+          idempotencyKey: 'ach:combo_chain',
         });
-        if (unlocksComboAch) {
-          showToast('Achievement: Flow State (+25 coins)');
-          crazyGames.happytime();
+        if (earnRes.ok) {
+          nextSave = earnRes.nextSave;
+          grantedComboCoins = earnRes.amount;
         }
-
-        // Mark exiting for smooth GPU animation
-        const nextExiting = new Set(exitingIdsRef.current);
-        nextExiting.add(tile.id);
-        exitingIdsRef.current = nextExiting;
-        setExitingIds(new Set(nextExiting));
-
-        const updatedTiles = tiles.map((t) =>
-          t.id === tile.id ? { ...t, removed: true } : t
-        );
-        setTiles(updatedTiles);
-
-        // Advance interactive 2-step tutorial on Level 1
-        if (level.id === 1 && tutorialStep < 2) {
-          if (tutorialStep === 0) {
-            const unlockedTarget = findBestHint(updatedTiles, level.size);
-            setTutorialStep(1);
-            setHintTileId(unlockedTarget ? unlockedTarget.id : null);
-          } else {
-            setTutorialStep(2);
-            setHintTileId(null);
-            if (!save.tutorialSeen) {
-              setSave((prev) => ({ ...prev, tutorialSeen: true }));
-            }
-          }
-        } else if (hintTileId === tile.id) {
-          setHintTileId(null);
-        }
-
-        const exitTimer = window.setTimeout(() => {
-          const copy = new Set(exitingIdsRef.current);
-          copy.delete(tile.id);
-          exitingIdsRef.current = copy;
-          setExitingIds(new Set(copy));
-          exitTimersRef.current = exitTimersRef.current.filter((id) => id !== exitTimer);
-        }, 250);
-        exitTimersRef.current.push(exitTimer);
-
-        const leftAfter = updatedTiles.filter((t) => !t.removed).length;
-        if (leftAfter === 0) {
-          handleLevelComplete(nextMoves, mistakes, elapsedSec, hintsUsed);
-        }
-      } else {
-        // Blocked tap feedback
-        gameAudio.playBlocked();
-        particlesRef.current?.emitBlocked(cx, cy, theme.danger);
-        setCombo(0);
-
-        const blocker = check.blocker;
-        if (blocker) {
-          setBlockedEffect({
-            tileId: tile.id,
-            blockerId: blocker.id,
-            fromR: tile.r,
-            fromC: tile.c,
-            toR: blocker.r,
-            toC: blocker.c,
-          });
-          if (blockedTimerRef.current !== null) window.clearTimeout(blockedTimerRef.current);
-          blockedTimerRef.current = window.setTimeout(() => setBlockedEffect(null), 520);
-        }
-
-        const nextMistakes = mistakes + 1;
-        setMistakes(nextMistakes);
-        if (!save.settings.zenMode && nextMistakes >= maxHearts) {
-          if (gameOverTimerRef.current !== null) window.clearTimeout(gameOverTimerRef.current);
-          gameOverTimerRef.current = window.setTimeout(() => {
-            gameOverTimerRef.current = null;
-            gameAudio.playLose();
-            setOverlay('GAME_OVER');
-          }, 260);
-        }
+        nextSave = {
+          ...nextSave,
+          achievements: Array.from(new Set([...(nextSave.achievements ?? []), 'combo_chain'])),
+        };
       }
-    },
-    [
-      overlay,
-      tiles,
-      level.size,
-      level.id,
-      moves,
-      combo,
-      mistakes,
-      elapsedSec,
-      hintsUsed,
-      hintTileId,
-      tutorialStep,
-      maxHearts,
-      theme.arrows,
-      theme.danger,
-      save.achievements,
-      save.tutorialSeen,
-      save.settings.zenMode,
-      adBusy,
-      showToast,
-      handleLevelComplete,
-    ]
-  );
+      saveRef.current = nextSave;
+      setSave(nextSave);
+      if (shouldGrantCombo) {
+        ctx.showCoinPop(grantedComboCoins);
+        ctx.showToast('Achievement: Flow State (+25 coins)');
+        crazyGames.happytime();
+      }
+
+      // Mark exiting for smooth GPU animation
+      const nextExiting = new Set(exitingIdsRef.current);
+      nextExiting.add(tile.id);
+      exitingIdsRef.current = nextExiting;
+      setExitingIds(new Set(nextExiting));
+
+      const updatedTiles = ctx.tiles.map((t) =>
+        t.id === tile.id ? { ...t, removed: true } : t
+      );
+      tapContextRef.current.tiles = updatedTiles;
+      setTiles(updatedTiles);
+
+      // Advance interactive 2-step tutorial on Level 1
+      if (ctx.level.id === 1 && ctx.tutorialStep < 2) {
+        if (ctx.tutorialStep === 0) {
+          const unlockedTarget = findBestHint(updatedTiles, ctx.level.size);
+          setTutorialStep(1);
+          setHintTileId(unlockedTarget ? unlockedTarget.id : null);
+        } else {
+          setTutorialStep(2);
+          setHintTileId(null);
+          if (!ctx.tutorialSeen) {
+            const tutSave = { ...saveRef.current, tutorialSeen: true };
+            saveRef.current = tutSave;
+            setSave(tutSave);
+          }
+        }
+      } else if (ctx.hintTileId === tile.id) {
+        setHintTileId(null);
+      }
+
+      const exitTimer = window.setTimeout(() => {
+        const copy = new Set(exitingIdsRef.current);
+        copy.delete(tile.id);
+        exitingIdsRef.current = copy;
+        setExitingIds(new Set(copy));
+        exitTimersRef.current = exitTimersRef.current.filter((id) => id !== exitTimer);
+      }, 380);
+      exitTimersRef.current.push(exitTimer);
+
+      const leftAfter = updatedTiles.filter((t) => !t.removed).length;
+      if (leftAfter === 0) {
+        ctx.handleLevelComplete(nextMoves, ctx.mistakes, elapsedRef.current, ctx.hintsUsed);
+      }
+    } else {
+      // Blocked tap feedback
+      gameAudio.playBlocked();
+      particlesRef.current?.emitBlocked(cx, cy, ctx.theme.danger);
+      setCombo(0);
+      tapContextRef.current.combo = 0;
+
+      const blocker = check.blocker;
+      if (blocker) {
+        setBlockedEffect({
+          tileId: tile.id,
+          blockerId: blocker.id,
+          fromR: tile.r,
+          fromC: tile.c,
+          toR: blocker.r,
+          toC: blocker.c,
+        });
+        if (blockedTimerRef.current !== null) window.clearTimeout(blockedTimerRef.current);
+        blockedTimerRef.current = window.setTimeout(() => setBlockedEffect(null), 520);
+      }
+
+      const nextMistakes = ctx.mistakes + 1;
+      tapContextRef.current.mistakes = nextMistakes;
+      setMistakes(nextMistakes);
+      if (!ctx.zenMode && nextMistakes >= ctx.maxHearts) {
+        ctx.cancelGameOverTimer();
+        gameOverTimerRef.current = window.setTimeout(() => {
+          gameOverTimerRef.current = null;
+          const live = tapContextRef.current;
+          if (completedLockRef.current || live.zenMode || live.mistakes < live.maxHearts) {
+            return;
+          }
+          gameAudio.playLose();
+          setOverlay('GAME_OVER');
+        }, 260);
+      }
+    }
+  }, []);
 
   const handleUndo = useCallback(() => {
     if (adBusy || overlay !== 'NONE' || undoStack.length === 0) return;
+    cancelGameOverTimer();
     gameAudio.unlock();
     gameAudio.playUndo();
     const last = undoStack[undoStack.length - 1];
@@ -680,10 +734,10 @@ export default function App() {
     setHintTileId(null);
     setBlockedEffect(null);
     setCombo(0);
-  }, [adBusy, overlay, undoStack]);
+  }, [adBusy, overlay, undoStack, cancelGameOverTimer]);
 
   const handleHint = useCallback(() => {
-    if (adBusy || overlay !== 'NONE') return;
+    if (!level || adBusy || overlay !== 'NONE') return;
     gameAudio.unlock();
     const best = findBestHint(tiles, level.size);
     if (!best) return;
@@ -693,53 +747,114 @@ export default function App() {
       return;
     }
 
-    if (save.freeHints > 0) {
-      setSave((prev) => ({ ...prev, freeHints: Math.max(0, prev.freeHints - 1) }));
+    if (saveRef.current.freeHints > 0) {
+      const nextSave: SaveData = {
+        ...saveRef.current,
+        freeHints: Math.max(0, saveRef.current.freeHints - 1),
+      };
+      saveRef.current = nextSave;
+      setSave(nextSave);
       setHintTileId(best.id);
       setHintsUsed((h) => h + 1);
       gameAudio.playHint();
       return;
     }
 
-    if (save.coins >= HINT_COST) {
-      setSave((prev) => ({ ...prev, coins: prev.coins - HINT_COST }));
+    const spendRes = spendCoins(saveRef.current, {
+      amount: HINT_COST,
+      source: 'hint',
+      label: `Hint (Level ${level.id})`,
+    });
+    if (spendRes.ok) {
+      saveRef.current = spendRes.nextSave;
+      setSave(spendRes.nextSave);
       setHintTileId(best.id);
       setHintsUsed((h) => h + 1);
       gameAudio.playHint();
+      showCoinPop(-HINT_COST);
       showToast(`Hint used (-${HINT_COST} coins)`);
     } else {
       gameAudio.playBlocked();
-      showToast(`Need ${HINT_COST} coins for a hint`);
+      showToast(`Insufficient coins — need ${HINT_COST}c for a hint`);
     }
-  }, [adBusy, overlay, tiles, level.size, hintTileId, save.freeHints, save.coins, showToast]);
+  }, [adBusy, overlay, tiles, level, hintTileId, showToast, showCoinPop]);
 
   const handleRevive = useCallback(() => {
-    if (save.coins < REVIVE_COST) {
-      showToast(`Need ${REVIVE_COST} coins`);
+    if (!level) return;
+    const spendRes = spendCoins(saveRef.current, {
+      amount: REVIVE_COST,
+      source: 'revive',
+      label: `Revive +1 Heart (Level ${level.id})`,
+    });
+    if (!spendRes.ok) {
+      gameAudio.playBlocked();
+      showToast(`Insufficient coins — need ${REVIVE_COST}c`);
       return;
     }
+    cancelGameOverTimer();
     gameAudio.playCoin();
-    setSave((prev) => ({ ...prev, coins: prev.coins - REVIVE_COST }));
+    saveRef.current = spendRes.nextSave;
+    setSave(spendRes.nextSave);
     setMaxHearts((h) => h + 1);
     setOverlay('NONE');
+    showCoinPop(-REVIVE_COST);
     showToast('+1 heart added');
-  }, [save.coins, showToast]);
+  }, [level, showToast, showCoinPop, cancelGameOverTimer]);
 
   const handleClaimDaily = useCallback(() => {
-    if (!canClaimDaily(save)) return;
-    const reward = getNextDailyRewardInfo(save);
+    const res = claimDailyLogin(saveRef.current);
+    if (!res.ok) {
+      if (res.reason === 'clock_tamper') {
+        showToast('Device clock changed — wait until next calendar day.');
+      } else {
+        showToast('Already claimed today. Come back tomorrow!');
+      }
+      return;
+    }
+    const achRes = applyAchievementsAtomic(res.nextSave);
+    saveRef.current = achRes.nextSave;
+    setSave(achRes.nextSave);
     gameAudio.playCoin();
-    particlesRef.current?.emitConfetti();
-    setSave((prev) => ({
-      ...prev,
-      coins: prev.coins + reward.coins,
-      freeHints: prev.freeHints + 1,
-      lastDailyClaimDate: getTodayKey(),
-      dailyStreak: reward.streak,
-    }));
-    showToast(`Claimed +${reward.coins} coins & +1 free hint!`);
-    setShowDailyModal(false);
-  }, [save, showToast]);
+    particlesRef.current?.emitConfetti(getThemeConfettiPalette(theme));
+    const totalCoins = res.coinsEarned + achRes.bonusCoins;
+    showCoinPop(totalCoins);
+    if (achRes.newAchievements.length > 0) {
+      crazyGames.happytime();
+      showToast(
+        `Day ${res.streak}: +${res.coinsEarned}c & Trophy +${achRes.bonusCoins}c!`
+      );
+    } else {
+      showToast(`Day ${res.streak} claimed: +${res.coinsEarned}c & +1 free hint!`);
+    }
+  }, [theme, showToast, showCoinPop]);
+
+  const handleClaimChallenge = useCallback(
+    (challengeId: string) => {
+      const res = claimDailyChallenge(saveRef.current, challengeId);
+      if (!res.ok) {
+        showToast('Challenge not ready to claim.');
+        return;
+      }
+      const achRes = applyAchievementsAtomic(res.nextSave);
+      saveRef.current = achRes.nextSave;
+      setSave(achRes.nextSave);
+      gameAudio.playCoin();
+      particlesRef.current?.emitConfetti(getThemeConfettiPalette(theme));
+      const totalCoins = res.coinsEarned + achRes.bonusCoins;
+      showCoinPop(totalCoins);
+      if (achRes.newAchievements.length > 0 || res.allBonusEarned > 0) {
+        crazyGames.happytime();
+      }
+      if (res.allBonusEarned > 0) {
+        showToast(`All 3 complete! +${totalCoins} coins (includes +${res.allBonusEarned}c bonus)`);
+      } else if (achRes.newAchievements.length > 0) {
+        showToast(`Challenge claimed (+${res.coinsEarned}c) + Trophy (+${achRes.bonusCoins}c)!`);
+      } else {
+        showToast(`Challenge claimed: +${res.coinsEarned} coins!`);
+      }
+    },
+    [theme, showToast, showCoinPop]
+  );
 
   const handleToggleSetting = useCallback((key: keyof GameSettings) => {
     gameAudio.unlock();
@@ -755,6 +870,8 @@ export default function App() {
 
   const handleResetProgress = useCallback(() => {
     const fresh = createDefaultSave();
+    comboAchGrantedRef.current = false;
+    saveRef.current = fresh;
     setSave(fresh);
     persistSave(fresh);
     showToast('Progress reset');
@@ -771,6 +888,7 @@ export default function App() {
   }, [installPrompt]);
 
   const handleNextLevelWithAd = useCallback(async () => {
+    if (!level) return;
     const nextId = Math.min(IMPLEMENTED_LEVELS, level.id + 1);
     const shouldTryMidgame =
       level.id >= 2 && level.id % MIDGAME_LEVEL_INTERVAL === 0 && crazyGames.isAdSupported();
@@ -784,33 +902,49 @@ export default function App() {
       onStart: () => setAdBusy(true),
       onEnd: () => {
         setAdBusy(false);
+        setAdsAvailable(crazyGames.isAdSupported());
         startLevel(nextId);
       },
     });
-  }, [level.id, startLevel]);
+  }, [level, startLevel]);
 
   const handleRewardedBonusCoins = useCallback(async () => {
     if (adBusy || levelBonusClaimed) return;
     const result = await crazyGames.requestAd('rewarded', {
       onStart: () => setAdBusy(true),
-      onEnd: () => setAdBusy(false),
+      onEnd: () => {
+        setAdBusy(false);
+        setAdsAvailable(crazyGames.isAdSupported());
+      },
     });
     if (result === 'finished') {
       gameAudio.playCoin();
-      particlesRef.current?.emitConfetti();
-      setSave((prev) => ({ ...prev, coins: prev.coins + REWARDED_COIN_BONUS }));
+      particlesRef.current?.emitConfetti(getThemeConfettiPalette(theme));
+      const earnRes = earnCoins(saveRef.current, {
+        amount: REWARDED_COIN_BONUS,
+        source: 'rewarded_ad',
+        label: 'Rewarded Video Bonus',
+      });
+      const achRes = applyAchievementsAtomic(earnRes.nextSave);
+      saveRef.current = achRes.nextSave;
+      setSave(achRes.nextSave);
       setLevelBonusClaimed(true);
+      showCoinPop(REWARDED_COIN_BONUS + achRes.bonusCoins);
+      if (achRes.newAchievements.length > 0) crazyGames.happytime();
       showToast(`+${REWARDED_COIN_BONUS} bonus coins earned!`);
     } else {
       showToast('Ad unavailable right now. Please try again later.');
     }
-  }, [adBusy, levelBonusClaimed, showToast]);
+  }, [adBusy, levelBonusClaimed, theme, showToast, showCoinPop]);
 
   const handleRewardedRevive = useCallback(async () => {
     if (adBusy) return;
     const result = await crazyGames.requestAd('rewarded', {
       onStart: () => setAdBusy(true),
-      onEnd: () => setAdBusy(false),
+      onEnd: () => {
+        setAdBusy(false);
+        setAdsAvailable(crazyGames.isAdSupported());
+      },
     });
     if (result === 'finished') {
       gameAudio.playCoin();
@@ -826,7 +960,10 @@ export default function App() {
     if (adBusy) return;
     const result = await crazyGames.requestAd('rewarded', {
       onStart: () => setAdBusy(true),
-      onEnd: () => setAdBusy(false),
+      onEnd: () => {
+        setAdBusy(false);
+        setAdsAvailable(crazyGames.isAdSupported());
+      },
     });
     if (result === 'finished') {
       gameAudio.playHint();
@@ -836,6 +973,171 @@ export default function App() {
       showToast('Ad unavailable right now. Please try again later.');
     }
   }, [adBusy, showToast]);
+
+  // Single Android hardware Back button (popstate) listener:
+  // closes active modal -> pause/overlay -> SETTINGS -> GAME -> LEVELS -> MENU
+  const navStateRef = useRef({
+    screen,
+    overlay,
+    settingsReturnTo,
+    showDailyModal,
+    showHowToModal,
+    showAchievementsModal,
+    adBusy,
+    modesStageIndex,
+    activeTimeAttackTier,
+    activeSurvival,
+    activeBossId,
+    modesSubView,
+  });
+  navStateRef.current = {
+    screen,
+    overlay,
+    settingsReturnTo,
+    showDailyModal,
+    showHowToModal,
+    showAchievementsModal,
+    adBusy,
+    modesStageIndex,
+    activeTimeAttackTier,
+    activeSurvival,
+    activeBossId,
+    modesSubView,
+  };
+  const backGuardActiveRef = useRef(false);
+
+  const needsBackGuard =
+    (screen !== 'SPLASH' && screen !== 'MENU') ||
+    overlay !== 'NONE' ||
+    showDailyModal ||
+    showHowToModal ||
+    showAchievementsModal;
+
+  useEffect(() => {
+    if (needsBackGuard && !backGuardActiveRef.current) {
+      try {
+        window.history.pushState({ arrowEscapeNav: true }, '');
+        backGuardActiveRef.current = true;
+      } catch {
+        // Ignore restricted history environments
+      }
+    } else if (!needsBackGuard && backGuardActiveRef.current) {
+      backGuardActiveRef.current = false;
+    }
+  }, [needsBackGuard]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const nav = navStateRef.current;
+      if (nav.adBusy) {
+        try {
+          window.history.pushState({ arrowEscapeNav: true }, '');
+          backGuardActiveRef.current = true;
+        } catch {
+          // Ignore
+        }
+        return;
+      }
+
+      const stillDeepAfter = (nextScreen: Screen, nextOverlay: GameOverlay) =>
+        (nextScreen !== 'SPLASH' && nextScreen !== 'MENU') || nextOverlay !== 'NONE';
+
+      const keepGuardIfNeeded = (keep: boolean) => {
+        if (keep) {
+          try {
+            window.history.pushState({ arrowEscapeNav: true }, '');
+            backGuardActiveRef.current = true;
+          } catch {
+            backGuardActiveRef.current = false;
+          }
+        } else {
+          backGuardActiveRef.current = false;
+        }
+      };
+
+      if (nav.showDailyModal) {
+        setShowDailyModal(false);
+        keepGuardIfNeeded(stillDeepAfter(nav.screen, nav.overlay));
+        return;
+      }
+      if (nav.showHowToModal) {
+        setShowHowToModal(false);
+        keepGuardIfNeeded(stillDeepAfter(nav.screen, nav.overlay));
+        return;
+      }
+      if (nav.showAchievementsModal) {
+        setShowAchievementsModal(false);
+        keepGuardIfNeeded(stillDeepAfter(nav.screen, nav.overlay));
+        return;
+      }
+      if (nav.overlay === 'PAUSED') {
+        setOverlay('NONE');
+        keepGuardIfNeeded(stillDeepAfter(nav.screen, 'NONE'));
+        return;
+      }
+      if (nav.overlay === 'COMPLETE' || nav.overlay === 'GAME_OVER') {
+        clearPendingLevelTimers();
+        setOverlay('NONE');
+        setScreen('LEVELS');
+        keepGuardIfNeeded(true);
+        return;
+      }
+      if (nav.screen === 'SETTINGS') {
+        if (nav.settingsReturnTo === 'GAME') {
+          setScreen('GAME');
+          setOverlay('PAUSED');
+        } else {
+          setScreen('MENU');
+        }
+        keepGuardIfNeeded(nav.settingsReturnTo === 'GAME');
+        return;
+      }
+      if (nav.screen === 'GAME') {
+        clearPendingLevelTimers();
+        setOverlay('NONE');
+        setScreen('LEVELS');
+        keepGuardIfNeeded(true);
+        return;
+      }
+      if (nav.screen === 'MODES') {
+        if (
+          nav.modesStageIndex !== null ||
+          nav.activeTimeAttackTier !== null ||
+          nav.activeSurvival ||
+          nav.activeBossId !== null
+        ) {
+          if (modeBackHandlerRef.current) {
+            modeBackHandlerRef.current();
+          } else {
+            setModesStageIndex(null);
+            setActiveTimeAttackTier(null);
+            setActiveSurvival(false);
+            setActiveBossId(null);
+            setModesGameplayActive(false);
+          }
+          keepGuardIfNeeded(true);
+          return;
+        }
+        if (nav.modesSubView !== 'root') {
+          setModesSubView('root');
+          keepGuardIfNeeded(true);
+          return;
+        }
+        setScreen('MENU');
+        keepGuardIfNeeded(false);
+        return;
+      }
+      if (nav.screen === 'LEVELS' || nav.screen === 'THEMES') {
+        setScreen('MENU');
+        keepGuardIfNeeded(false);
+        return;
+      }
+      backGuardActiveRef.current = false;
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [clearPendingLevelTimers]);
 
   // Keyboard shortcuts for desktop comfort
   useEffect(() => {
@@ -862,7 +1164,7 @@ export default function App() {
   const dailyReady = canClaimDaily(save);
   const dailyInfo = getNextDailyRewardInfo(save);
   const heartsLeft = Math.max(0, maxHearts - mistakes);
-  const bestForCurrentLevel = save.progress[level.id]?.bestScore ?? 0;
+  const bestForCurrentLevel = level ? (save.progress[level.id]?.bestScore ?? 0) : 0;
 
   return (
     <div
@@ -890,6 +1192,17 @@ export default function App() {
             gameAudio.unlock();
             gameAudio.playUi();
             setScreen('LEVELS');
+          }}
+          onOpenModes={() => {
+            gameAudio.unlock();
+            gameAudio.playUi();
+            setModesStageIndex(null);
+            setActiveTimeAttackTier(null);
+            setActiveSurvival(false);
+            setActiveBossId(null);
+            setModesSubView('root');
+            setModesGameplayActive(false);
+            setScreen('MODES');
           }}
           onOpenThemes={() => {
             gameAudio.unlock();
@@ -923,79 +1236,461 @@ export default function App() {
       )}
 
       {screen === 'LEVELS' && (
-        <LevelSelectScreen
-          theme={theme}
-          save={save}
-          onBack={() => {
-            gameAudio.playUi();
-            setScreen('MENU');
-          }}
-          onSelectLevel={(id) => startLevel(id)}
-        />
+        <Suspense fallback={<ScreenFallback bg={theme.canvasBg} color={theme.textSecondary} />}>
+          <LevelSelectScreen
+            theme={theme}
+            save={save}
+            onBack={() => {
+              gameAudio.playUi();
+              setScreen('MENU');
+            }}
+            onSelectLevel={(id) => startLevel(id)}
+          />
+        </Suspense>
+      )}
+
+      {screen === 'MODES' && (
+        <Suspense fallback={<ScreenFallback bg={theme.canvasBg} color={theme.textSecondary} />}>
+          {modesStageIndex === null &&
+          activeTimeAttackTier === null &&
+          !activeSurvival &&
+          activeBossId === null ? (
+            <ModesHubScreen
+              theme={theme}
+              save={save}
+              subView={modesSubView}
+              onChangeSubView={(view) => {
+                gameAudio.playUi();
+                setModesSubView(view);
+              }}
+              onBack={() => {
+                gameAudio.playUi();
+                setModesGameplayActive(false);
+                setModesSubView('root');
+                setScreen('MENU');
+              }}
+              onSelectLimitedMovesStage={(idx) => {
+                gameAudio.unlock();
+                gameAudio.playUi();
+                setActiveTimeAttackTier(null);
+                setActiveSurvival(false);
+                setActiveBossId(null);
+                setModesStageIndex(idx);
+              }}
+              onSelectTimeAttackTier={(tier) => {
+                gameAudio.unlock();
+                gameAudio.playUi();
+                setModesStageIndex(null);
+                setActiveSurvival(false);
+                setActiveBossId(null);
+                setActiveTimeAttackTier(tier);
+              }}
+              onSelectSurvival={() => {
+                gameAudio.unlock();
+                gameAudio.playUi();
+                setModesStageIndex(null);
+                setActiveTimeAttackTier(null);
+                setActiveBossId(null);
+                setActiveSurvival(true);
+              }}
+              onSelectBoss={(bossId) => {
+                gameAudio.unlock();
+                gameAudio.playUi();
+                setModesStageIndex(null);
+                setActiveTimeAttackTier(null);
+                setActiveSurvival(false);
+                setActiveBossId(bossId);
+              }}
+            />
+          ) : activeBossId !== null ? (
+            <BossChallengeShell
+              theme={theme}
+              save={save}
+              bossId={activeBossId}
+              platformMuted={platformMuted}
+              adBusy={adBusy}
+              isPageVisible={isPageVisible}
+              onSaveChange={(updater) => setSave(updater)}
+              onToast={showToast}
+              onCoinPop={showCoinPop}
+              onConfetti={(palette) => particlesRef.current?.emitConfetti(palette)}
+              onToggleAudio={() => {
+                if (platformMuted) {
+                  showToast('Audio muted by platform setting');
+                  return;
+                }
+                gameAudio.unlock();
+                const anyOn = saveRef.current.settings.sfxEnabled || saveRef.current.settings.musicEnabled;
+                if (anyOn) {
+                  preMuteRef.current = {
+                    sfxEnabled: saveRef.current.settings.sfxEnabled,
+                    musicEnabled: saveRef.current.settings.musicEnabled,
+                  };
+                  setSave((prev) => ({
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      sfxEnabled: false,
+                      musicEnabled: false,
+                    },
+                  }));
+                } else {
+                  const restoreSfx =
+                    preMuteRef.current.sfxEnabled || !preMuteRef.current.musicEnabled;
+                  const restoreMusic = preMuteRef.current.musicEnabled;
+                  setSave((prev) => ({
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      sfxEnabled: restoreSfx,
+                      musicEnabled: restoreMusic,
+                    },
+                  }));
+                  gameAudio.playUi();
+                }
+              }}
+              onExitToBosses={() => {
+                setModesGameplayActive(false);
+                setActiveBossId(null);
+                setModesSubView('boss_challenge');
+              }}
+              onExitToMenu={() => {
+                setModesGameplayActive(false);
+                setActiveBossId(null);
+                setActiveSurvival(false);
+                setActiveTimeAttackTier(null);
+                setModesStageIndex(null);
+                setModesSubView('root');
+                setScreen('MENU');
+              }}
+              onGameplayActiveChange={setModesGameplayActive}
+              onRegisterBackHandler={(fn) => {
+                modeBackHandlerRef.current = fn;
+              }}
+            />
+          ) : activeSurvival ? (
+            <SurvivalShell
+              theme={theme}
+              save={save}
+              platformMuted={platformMuted}
+              adBusy={adBusy}
+              isPageVisible={isPageVisible}
+              onSaveChange={(updater) => setSave(updater)}
+              onToast={showToast}
+              onCoinPop={showCoinPop}
+              onConfetti={(palette) => particlesRef.current?.emitConfetti(palette)}
+              onToggleAudio={() => {
+                if (platformMuted) {
+                  showToast('Audio muted by platform setting');
+                  return;
+                }
+                gameAudio.unlock();
+                const anyOn = saveRef.current.settings.sfxEnabled || saveRef.current.settings.musicEnabled;
+                if (anyOn) {
+                  preMuteRef.current = {
+                    sfxEnabled: saveRef.current.settings.sfxEnabled,
+                    musicEnabled: saveRef.current.settings.musicEnabled,
+                  };
+                  setSave((prev) => ({
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      sfxEnabled: false,
+                      musicEnabled: false,
+                    },
+                  }));
+                } else {
+                  const restoreSfx =
+                    preMuteRef.current.sfxEnabled || !preMuteRef.current.musicEnabled;
+                  const restoreMusic = preMuteRef.current.musicEnabled;
+                  setSave((prev) => ({
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      sfxEnabled: restoreSfx,
+                      musicEnabled: restoreMusic,
+                    },
+                  }));
+                  gameAudio.playUi();
+                }
+              }}
+              onExitToHub={() => {
+                setModesGameplayActive(false);
+                setActiveSurvival(false);
+                setModesSubView('root');
+              }}
+              onExitToMenu={() => {
+                setModesGameplayActive(false);
+                setActiveSurvival(false);
+                setActiveTimeAttackTier(null);
+                setModesStageIndex(null);
+                setModesSubView('root');
+                setScreen('MENU');
+              }}
+              onGameplayActiveChange={setModesGameplayActive}
+              onRegisterBackHandler={(fn) => {
+                modeBackHandlerRef.current = fn;
+              }}
+            />
+          ) : activeTimeAttackTier !== null ? (
+            <TimeAttackShell
+              theme={theme}
+              save={save}
+              tier={activeTimeAttackTier}
+              platformMuted={platformMuted}
+              adBusy={adBusy}
+              isPageVisible={isPageVisible}
+              onSaveChange={(updater) => setSave(updater)}
+              onToast={showToast}
+              onCoinPop={showCoinPop}
+              onConfetti={(palette) => particlesRef.current?.emitConfetti(palette)}
+              onToggleAudio={() => {
+                if (platformMuted) {
+                  showToast('Audio muted by platform setting');
+                  return;
+                }
+                gameAudio.unlock();
+                const anyOn = saveRef.current.settings.sfxEnabled || saveRef.current.settings.musicEnabled;
+                if (anyOn) {
+                  preMuteRef.current = {
+                    sfxEnabled: saveRef.current.settings.sfxEnabled,
+                    musicEnabled: saveRef.current.settings.musicEnabled,
+                  };
+                  setSave((prev) => ({
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      sfxEnabled: false,
+                      musicEnabled: false,
+                    },
+                  }));
+                } else {
+                  const restoreSfx =
+                    preMuteRef.current.sfxEnabled || !preMuteRef.current.musicEnabled;
+                  const restoreMusic = preMuteRef.current.musicEnabled;
+                  setSave((prev) => ({
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      sfxEnabled: restoreSfx,
+                      musicEnabled: restoreMusic,
+                    },
+                  }));
+                  gameAudio.playUi();
+                }
+              }}
+              onExitToTiers={() => {
+                setModesGameplayActive(false);
+                setActiveTimeAttackTier(null);
+                setModesSubView('time_attack');
+              }}
+              onExitToMenu={() => {
+                setModesGameplayActive(false);
+                setActiveTimeAttackTier(null);
+                setModesStageIndex(null);
+                setModesSubView('root');
+                setScreen('MENU');
+              }}
+              onGameplayActiveChange={setModesGameplayActive}
+              onRegisterBackHandler={(fn) => {
+                modeBackHandlerRef.current = fn;
+              }}
+            />
+          ) : (
+            <ModeGameShell
+              theme={theme}
+              save={save}
+              stageIndex={modesStageIndex!}
+              platformMuted={platformMuted}
+              adBusy={adBusy}
+              isPageVisible={isPageVisible}
+              onSaveChange={(updater) => setSave(updater)}
+              onToast={showToast}
+              onCoinPop={showCoinPop}
+              onConfetti={(palette) => particlesRef.current?.emitConfetti(palette)}
+              onToggleAudio={() => {
+                if (platformMuted) {
+                  showToast('Audio muted by platform setting');
+                  return;
+                }
+                gameAudio.unlock();
+                const anyOn = saveRef.current.settings.sfxEnabled || saveRef.current.settings.musicEnabled;
+                if (anyOn) {
+                  preMuteRef.current = {
+                    sfxEnabled: saveRef.current.settings.sfxEnabled,
+                    musicEnabled: saveRef.current.settings.musicEnabled,
+                  };
+                  setSave((prev) => ({
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      sfxEnabled: false,
+                      musicEnabled: false,
+                    },
+                  }));
+                } else {
+                  const restoreSfx =
+                    preMuteRef.current.sfxEnabled || !preMuteRef.current.musicEnabled;
+                  const restoreMusic = preMuteRef.current.musicEnabled;
+                  setSave((prev) => ({
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      sfxEnabled: restoreSfx,
+                      musicEnabled: restoreMusic,
+                    },
+                  }));
+                  gameAudio.playUi();
+                }
+              }}
+              onChangeStage={(nextIdx) => {
+                gameAudio.playUi();
+                setModesStageIndex(nextIdx);
+              }}
+              onExitToStages={() => {
+                setModesGameplayActive(false);
+                setModesStageIndex(null);
+                setModesSubView('limited_moves');
+              }}
+              onExitToMenu={() => {
+                setModesGameplayActive(false);
+                setModesStageIndex(null);
+                setActiveTimeAttackTier(null);
+                setActiveSurvival(false);
+                setModesSubView('root');
+                setScreen('MENU');
+              }}
+              onGameplayActiveChange={setModesGameplayActive}
+              onRegisterBackHandler={(fn) => {
+                modeBackHandlerRef.current = fn;
+              }}
+            />
+          )}
+        </Suspense>
       )}
 
       {screen === 'THEMES' && (
-        <ThemesScreen
-          theme={theme}
-          save={save}
-          onBack={() => {
-            gameAudio.playUi();
-            setScreen('MENU');
-          }}
-          onSelectTheme={(id) => {
-            gameAudio.playUi();
-            setSave((prev) => ({ ...prev, activeThemeId: id }));
-            showToast('Theme equipped');
-          }}
-          onBuyTheme={(id, cost) => {
-            if (save.coins < cost) {
-              gameAudio.playBlocked();
-              showToast(`Need ${cost} coins`);
-              return;
-            }
-            gameAudio.playCoin();
-            const nextUnlockedThemes = Array.from(new Set([...save.unlockedThemes, id]));
-            const unlocksStyleAch =
-              nextUnlockedThemes.length >= 2 &&
-              !(save.achievements ?? []).includes('theme_collector');
-            setSave((prev) => ({
-              ...prev,
-              coins: prev.coins - cost + (unlocksStyleAch ? 25 : 0),
-              unlockedThemes: nextUnlockedThemes,
-              activeThemeId: id,
-              achievements: unlocksStyleAch
-                ? [...(prev.achievements ?? []), 'theme_collector']
-                : prev.achievements,
-            }));
-            if (unlocksStyleAch) {
+        <Suspense fallback={<ScreenFallback bg={theme.canvasBg} color={theme.textSecondary} />}>
+          <ThemesScreen
+            theme={theme}
+            save={save}
+            onBack={() => {
+              gameAudio.playUi();
+              setScreen('MENU');
+            }}
+            onSelectTheme={(id) => {
+              gameAudio.playUi();
+              const nextSave = { ...saveRef.current, activeThemeId: id };
+              saveRef.current = nextSave;
+              setSave(nextSave);
+              showToast('Theme equipped');
+            }}
+            onBuyTheme={(id, cost) => {
+              const label = getThemeById(id).name;
+              const buyRes = purchaseCosmetic(saveRef.current, {
+                kind: 'theme',
+                itemId: id,
+                cost,
+                label: `Theme: ${label}`,
+              });
+              if (!buyRes.ok) {
+                gameAudio.playBlocked();
+                showToast(
+                  buyRes.reason === 'already_owned'
+                    ? 'Theme already unlocked'
+                    : `Insufficient coins — need ${cost}c`
+                );
+                return;
+              }
+              const achRes = applyAchievementsAtomic(buyRes.nextSave);
+              saveRef.current = achRes.nextSave;
+              setSave(achRes.nextSave);
+              gameAudio.playCoin();
+              showCoinPop(-cost);
+              if (achRes.newAchievements.length > 0) {
+                crazyGames.happytime();
+                showToast(`${label} unlocked + Trophy (+${achRes.bonusCoins}c)!`);
+              } else {
+                showToast(`${label} unlocked & equipped!`);
+              }
+            }}
+            onSelectSkin={(id) => {
+              gameAudio.playUi();
+              const nextSave = { ...saveRef.current, activeSkinId: id };
+              saveRef.current = nextSave;
+              setSave(nextSave);
+              showToast(id === 'classic' ? 'Classic Arrow equipped' : `${getSkinById(id).name} equipped`);
+            }}
+            onBuySkin={(id, cost) => {
+              const label = getSkinById(id).name;
+              const buyRes = purchaseCosmetic(saveRef.current, {
+                kind: 'skin',
+                itemId: id,
+                cost,
+                label: `Skin: ${label}`,
+              });
+              if (!buyRes.ok) {
+                gameAudio.playBlocked();
+                showToast(
+                  buyRes.reason === 'already_owned'
+                    ? 'Skin already unlocked'
+                    : `Insufficient coins — need ${cost}c`
+                );
+                return;
+              }
+              const achRes = applyAchievementsAtomic(buyRes.nextSave);
+              saveRef.current = achRes.nextSave;
+              setSave(achRes.nextSave);
+              gameAudio.playCoin();
+              showCoinPop(-cost);
+              if (achRes.newAchievements.length > 0) {
+                crazyGames.happytime();
+                showToast(`${label} unlocked + Trophy (+${achRes.bonusCoins}c)!`);
+              } else {
+                showToast(`${label} unlocked & equipped!`);
+              }
+            }}
+            onUnlockByAchievement={(kind, itemId, name) => {
+              const buyRes = purchaseCosmetic(saveRef.current, {
+                kind,
+                itemId,
+                cost: 0,
+                label: `Trophy Unlock: ${name}`,
+              });
+              if (!buyRes.ok) return;
+              const achRes = applyAchievementsAtomic(buyRes.nextSave);
+              saveRef.current = achRes.nextSave;
+              setSave(achRes.nextSave);
+              gameAudio.playCoin();
+              particlesRef.current?.emitConfetti(getThemeConfettiPalette(theme));
               crazyGames.happytime();
-              showToast('Theme unlocked! + Achievement (+25 coins)');
-            } else {
-              showToast('Theme unlocked & equipped!');
-            }
-          }}
-        />
+              showToast(`${name} claimed free & equipped!`);
+            }}
+          />
+        </Suspense>
       )}
 
       {screen === 'SETTINGS' && (
-        <SettingsScreen
-          theme={theme}
-          settings={save.settings}
-          onBack={() => {
-            gameAudio.playUi();
-            if (settingsReturnTo === 'GAME') {
-              setScreen('GAME');
-              setOverlay('PAUSED');
-            } else {
-              setScreen('MENU');
-            }
-          }}
-          onToggleSetting={handleToggleSetting}
-          onResetProgress={handleResetProgress}
-        />
+        <Suspense fallback={<ScreenFallback bg={theme.canvasBg} color={theme.textSecondary} />}>
+          <SettingsScreen
+            theme={theme}
+            settings={save.settings}
+            onBack={() => {
+              gameAudio.playUi();
+              if (settingsReturnTo === 'GAME') {
+                setScreen('GAME');
+                setOverlay('PAUSED');
+              } else {
+                setScreen('MENU');
+              }
+            }}
+            onToggleSetting={handleToggleSetting}
+            onResetProgress={handleResetProgress}
+          />
+        </Suspense>
       )}
 
-      {screen === 'GAME' && (
+      {screen === 'GAME' && level && (
         <div
           className="anim-screen flex min-h-full w-full flex-col justify-between"
           style={{ backgroundColor: theme.canvasBg, color: theme.textPrimary }}
@@ -1084,10 +1779,13 @@ export default function App() {
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5 font-mono-num" style={{ color: theme.textPrimary }}>
-                <Clock className="h-3.5 w-3.5" style={{ color: theme.textSecondary }} />
-                <span>{formatTime(elapsedSec)}</span>
-              </div>
+              <GameTimer
+                running={isGameplayActive}
+                resetKey={`${level.id}-${attemptKey}`}
+                elapsedRef={elapsedRef}
+                textColor={theme.textPrimary}
+                iconColor={theme.textSecondary}
+              />
 
               <div className="font-mono-num" style={{ color: theme.textSecondary }}>
                 <span style={{ color: theme.textPrimary }}>{moves}</span> moves
@@ -1100,7 +1798,11 @@ export default function App() {
           </header>
 
           {/* Center Interactive Game Board */}
-          <main className="relative flex flex-1 flex-col items-center justify-center px-3 py-2">
+          <main
+            className={`relative flex flex-1 flex-col items-center justify-center py-2 ${
+              level.size >= 9 ? 'px-1.5 sm:px-3' : 'px-3'
+            }`}
+          >
             {combo >= 3 && overlay === 'NONE' && (
               <div
                 key={combo}
@@ -1116,17 +1818,34 @@ export default function App() {
               </div>
             )}
 
-            <GameBoard
-              size={level.size}
-              tiles={tiles}
-              theme={theme}
-              exitingIds={exitingIds}
-              blockedEffect={blockedEffect}
-              hintTileId={hintTileId}
-              showBlockGuide={save.settings.showBlockGuide}
-              onTileTap={handleTileTap}
-              levelKey={`${level.id}-${attemptKey}`}
-            />
+            <Suspense
+              fallback={
+                <div
+                  className="flex aspect-square w-full max-w-[min(96vw,500px)] items-center justify-center rounded-2xl text-xs font-semibold"
+                  style={{
+                    backgroundColor: theme.boardBg,
+                    color: theme.textSecondary,
+                    border: `1px solid ${theme.boardBorder}`,
+                  }}
+                >
+                  <span className="opacity-70">Preparing board...</span>
+                </div>
+              }
+            >
+              <GameBoard
+                size={level.size}
+                tiles={tiles}
+                theme={theme}
+                exitingIds={exitingIds}
+                blockedEffect={blockedEffect}
+                hintTileId={hintTileId}
+                showBlockGuide={save.settings.showBlockGuide}
+                onTileTap={handleTileTap}
+                levelKey={`${level.id}-${attemptKey}`}
+                skinId={save.activeSkinId ?? 'classic'}
+                skinGlowColor={activeSkin.glowColor}
+              />
+            </Suspense>
 
             {/* Interactive 2-Step Tutorial Strip (Level 1 only until complete or dismissed) */}
             {level.id === 1 && tutorialStep < 2 && (
@@ -1211,35 +1930,77 @@ export default function App() {
                 onClick={() => {
                   if (platformMuted) {
                     showToast('Audio muted by platform setting');
+                    return;
+                  }
+                  gameAudio.unlock();
+                  const anyOn = save.settings.sfxEnabled || save.settings.musicEnabled;
+                  if (anyOn) {
+                    preMuteRef.current = {
+                      sfxEnabled: save.settings.sfxEnabled,
+                      musicEnabled: save.settings.musicEnabled,
+                    };
+                    setSave((prev) => ({
+                      ...prev,
+                      settings: {
+                        ...prev.settings,
+                        sfxEnabled: false,
+                        musicEnabled: false,
+                      },
+                    }));
                   } else {
-                    handleToggleSetting('sfxEnabled');
+                    const restoreSfx =
+                      preMuteRef.current.sfxEnabled || !preMuteRef.current.musicEnabled;
+                    const restoreMusic = preMuteRef.current.musicEnabled;
+                    setSave((prev) => ({
+                      ...prev,
+                      settings: {
+                        ...prev.settings,
+                        sfxEnabled: restoreSfx,
+                        musicEnabled: restoreMusic,
+                      },
+                    }));
+                    gameAudio.playUi();
                   }
                 }}
-                aria-label={platformMuted ? 'Audio muted by platform' : save.settings.sfxEnabled ? 'Mute sound' : 'Unmute sound'}
+                aria-label={
+                  platformMuted
+                    ? 'Audio muted by platform'
+                    : save.settings.sfxEnabled || save.settings.musicEnabled
+                      ? 'Mute all audio'
+                      : 'Unmute audio'
+                }
                 className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95 [@media(max-height:500px)]:h-12 [@media(max-height:500px)]:gap-0.5"
                 style={{
                   backgroundColor: theme.surfaceBg,
                   border: `1px solid ${theme.surfaceBorder}`,
                 }}
               >
-                {save.settings.sfxEnabled && !platformMuted ? (
+                {(save.settings.sfxEnabled || save.settings.musicEnabled) && !platformMuted ? (
                   <Volume2 className="h-5 w-5" />
                 ) : (
                   <VolumeX className="h-5 w-5" style={{ color: theme.textSecondary }} />
                 )}
-                <span>{platformMuted ? 'Muted*' : save.settings.sfxEnabled ? 'Sound' : 'Muted'}</span>
+                <span>
+                  {platformMuted
+                    ? 'Muted*'
+                    : save.settings.sfxEnabled || save.settings.musicEnabled
+                      ? 'Sound'
+                      : 'Muted'}
+                </span>
               </button>
 
               <button
                 type="button"
                 onClick={() => {
+                  gameAudio.unlock();
                   gameAudio.playUi();
-                  setOverlay('PAUSED');
+                  setShowDailyModal(true);
                 }}
+                aria-label={`Open Rewards Center (${save.coins} coins)`}
                 className="flex h-16 flex-col items-center justify-center gap-1 rounded-2xl text-[11px] font-semibold cursor-pointer transition-transform active:scale-95 [@media(max-height:500px)]:h-12 [@media(max-height:500px)]:gap-0.5"
                 style={{
                   backgroundColor: theme.surfaceBg,
-                  border: `1px solid ${theme.surfaceBorder}`,
+                  border: `1px solid ${dailyReady ? theme.gold : theme.surfaceBorder}`,
                 }}
               >
                 <Coins className="h-4 w-4" style={{ color: theme.gold }} />
@@ -1250,96 +2011,100 @@ export default function App() {
         </div>
       )}
 
-      {/* Overlays */}
-      {overlay === 'PAUSED' && (
-        <PauseModal
-          theme={theme}
-          levelId={level.id}
-          adBusy={adBusy}
-          onWatchAdForHint={handleRewardedHint}
-          onResume={() => {
-            gameAudio.playUi();
-            setOverlay('NONE');
-          }}
-          onRestart={() => startLevel(level.id)}
-          onOpenSettings={() => {
-            gameAudio.playUi();
-            setSettingsReturnTo('GAME');
-            setOverlay('NONE');
-            setScreen('SETTINGS');
-          }}
-          onHome={() => {
-            gameAudio.playUi();
-            setOverlay('NONE');
-            setScreen('MENU');
-          }}
-        />
-      )}
+      {/* Lazy-loaded Overlays */}
+      <Suspense fallback={null}>
+        {overlay === 'PAUSED' && level && (
+          <PauseModal
+            theme={theme}
+            levelId={level.id}
+            adBusy={adBusy}
+            onWatchAdForHint={adsAvailable ? handleRewardedHint : undefined}
+            onResume={() => {
+              gameAudio.playUi();
+              setOverlay('NONE');
+            }}
+            onRestart={() => startLevel(level.id)}
+            onOpenSettings={() => {
+              gameAudio.playUi();
+              setSettingsReturnTo('GAME');
+              setOverlay('NONE');
+              setScreen('SETTINGS');
+            }}
+            onHome={() => {
+              gameAudio.playUi();
+              setOverlay('NONE');
+              setScreen('MENU');
+            }}
+          />
+        )}
 
-      {overlay === 'COMPLETE' && completionResult && (
-        <LevelCompleteModal
-          theme={theme}
-          result={completionResult}
-          hasNext={level.id < IMPLEMENTED_LEVELS}
-          adBusy={adBusy}
-          bonusClaimed={levelBonusClaimed}
-          onWatchAdBonus={handleRewardedBonusCoins}
-          onNext={handleNextLevelWithAd}
-          onReplay={() => startLevel(level.id)}
-          onLevels={() => {
-            gameAudio.playUi();
-            setOverlay('NONE');
-            setScreen('LEVELS');
-          }}
-        />
-      )}
+        {overlay === 'COMPLETE' && level && completionResult && (
+          <LevelCompleteModal
+            theme={theme}
+            result={completionResult}
+            hasNext={level.id < IMPLEMENTED_LEVELS}
+            adBusy={adBusy}
+            bonusClaimed={levelBonusClaimed}
+            onWatchAdBonus={adsAvailable ? handleRewardedBonusCoins : undefined}
+            onNext={handleNextLevelWithAd}
+            onReplay={() => startLevel(level.id)}
+            onLevels={() => {
+              gameAudio.playUi();
+              setOverlay('NONE');
+              setScreen('LEVELS');
+            }}
+          />
+        )}
 
-      {overlay === 'GAME_OVER' && (
-        <GameOverModal
-          theme={theme}
-          coins={save.coins}
-          reviveCost={REVIVE_COST}
-          adBusy={adBusy}
-          onWatchAdRevive={handleRewardedRevive}
-          onRetry={() => startLevel(level.id)}
-          onRevive={handleRevive}
-          onLevels={() => {
-            gameAudio.playUi();
-            setOverlay('NONE');
-            setScreen('LEVELS');
-          }}
-        />
-      )}
+        {overlay === 'GAME_OVER' && level && (
+          <GameOverModal
+            theme={theme}
+            coins={save.coins}
+            reviveCost={REVIVE_COST}
+            adBusy={adBusy}
+            onWatchAdRevive={adsAvailable ? handleRewardedRevive : undefined}
+            onRetry={() => startLevel(level.id)}
+            onRevive={handleRevive}
+            onLevels={() => {
+              gameAudio.playUi();
+              setOverlay('NONE');
+              setScreen('LEVELS');
+            }}
+          />
+        )}
 
-      {showDailyModal && (
-        <DailyRewardModal
-          theme={theme}
-          canClaim={dailyReady}
-          currentDay={dailyInfo.day}
-          streak={save.dailyStreak}
-          onClaim={handleClaimDaily}
-          onClose={() => setShowDailyModal(false)}
-        />
-      )}
+        {showDailyModal && (
+          <RewardsModal
+            theme={theme}
+            save={save}
+            canClaimLogin={dailyReady}
+            currentDay={dailyInfo.day}
+            streak={save.dailyStreak}
+            onClaimLogin={handleClaimDaily}
+            onClaimChallenge={handleClaimChallenge}
+            onClose={() => setShowDailyModal(false)}
+          />
+        )}
 
-      {showHowToModal && (
-        <HowToPlayModal
-          theme={theme}
-          onReplayTutorial={() => {
-            setShowHowToModal(false);
-            startLevel(1, true);
-          }}
-          onClose={() => setShowHowToModal(false)}
-        />
-      )}
+        {showHowToModal && (
+          <HowToPlayModal
+            theme={theme}
+            onReplayTutorial={() => {
+              setShowHowToModal(false);
+              startLevel(1, true);
+            }}
+            onClose={() => setShowHowToModal(false)}
+          />
+        )}
 
-      {showAchievementsModal && (
-        <AchievementsModal
-          theme={theme}
-          save={save}
-          onClose={() => setShowAchievementsModal(false)}
-        />
-      )}
+        {showAchievementsModal && (
+          <AchievementsModal
+            theme={theme}
+            save={save}
+            onClose={() => setShowAchievementsModal(false)}
+          />
+        )}
+      </Suspense>
 
       {/* Blocking overlay while an ad is actively playing/loading */}
       {adBusy && (
@@ -1360,6 +2125,22 @@ export default function App() {
           >
             Loading advertisement...
           </div>
+        </div>
+      )}
+
+      {/* Animated floating coin feedback */}
+      {coinPop && (
+        <div
+          key={coinPop.key}
+          className="anim-coin-float pointer-events-none fixed left-1/2 top-24 z-50 flex items-center gap-1 rounded-full px-3 py-1 font-mono-num text-xs font-extrabold shadow-lg"
+          style={{
+            backgroundColor: coinPop.delta > 0 ? theme.gold : theme.danger,
+            color: '#FFFFFF',
+          }}
+          aria-live="polite"
+        >
+          <Coins className="h-3.5 w-3.5" />
+          <span>{coinPop.delta > 0 ? `+${coinPop.delta}` : coinPop.delta}</span>
         </div>
       )}
 

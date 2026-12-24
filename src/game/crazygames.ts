@@ -61,6 +61,7 @@ class CrazyGamesBridge {
   private loadingActive = false;
   private loadingWanted = false;
   private adInProgress = false;
+  private adsDisabledByPlatform = false;
   private platformMuted = false;
   private muteListeners = new Set<MuteListener>();
   private settingsListener: ((settings: CrazyGamesGameSettings) => void) | null = null;
@@ -218,7 +219,7 @@ class CrazyGamesBridge {
   }
 
   isAdSupported(): boolean {
-    if (!this.isSDKReady()) {
+    if (!this.isSDKReady() || this.adsDisabledByPlatform) {
       return false;
     }
     const sdk = this.getSDK();
@@ -350,7 +351,11 @@ class CrazyGamesBridge {
           adFinished: () => {
             finish('finished');
           },
-          adError: () => {
+          adError: (error, errorData) => {
+            const raw = `${typeof error === 'string' ? error : (error as { code?: string; message?: string } | null)?.code ?? ''} ${typeof errorData === 'string' ? errorData : (errorData as { code?: string; message?: string } | null)?.code ?? ''}`;
+            if (/adsDisabled/i.test(raw)) {
+              this.adsDisabledByPlatform = true;
+            }
             finish('error');
           },
         });

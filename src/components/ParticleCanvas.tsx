@@ -20,7 +20,7 @@ interface Particle {
 export interface ParticleHandle {
   emitExit: (x: number, y: number, dir: Direction, color: string) => void;
   emitBlocked: (x: number, y: number, color: string) => void;
-  emitConfetti: () => void;
+  emitConfetti: (palette?: string[]) => void;
 }
 
 export const ParticleCanvas = React.forwardRef<ParticleHandle>((_, ref) => {
@@ -177,9 +177,12 @@ export const ParticleCanvas = React.forwardRef<ParticleHandle>((_, ref) => {
       }
       startLoop();
     },
-    emitConfetti() {
+    emitConfetti(palette) {
       if (prefersReducedMotion()) return;
-      const colors = ['#2563EB', '#0D9488', '#E11D48', '#F59E0B', '#8B5CF6', '#10B981'];
+      const colors =
+        palette && palette.length > 0
+          ? palette
+          : ['#2563EB', '#0D9488', '#E11D48', '#F59E0B', '#8B5CF6', '#10B981'];
       const w = window.innerWidth;
       const h = window.innerHeight;
       for (let i = 0; i < 72; i++) {

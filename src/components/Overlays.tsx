@@ -240,12 +240,22 @@ export const LevelCompleteModal: React.FC<{
       </div>
 
       {/* Coins Earned */}
-      <div className="mt-4 flex items-center justify-center gap-2 text-sm font-bold">
-        <Coins className="h-4 w-4" style={{ color: theme.gold }} />
-        <span className="font-mono-num">+{result.coinsEarned} coins</span>
+      <div className="mt-4 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-sm font-bold">
+        <span className="inline-flex items-center gap-1.5">
+          <Coins className="h-4 w-4" style={{ color: theme.gold }} />
+          <span className="font-mono-num">+{result.coinsEarned} coins</span>
+        </span>
         {result.firstClearBonus > 0 && (
           <span className="text-xs font-medium" style={{ color: theme.textSecondary }}>
-            (includes +{result.firstClearBonus} first clear)
+            (+{result.firstClearBonus} first clear)
+          </span>
+        )}
+        {(result.threeStarBonus ?? 0) > 0 && (
+          <span
+            className="rounded-md px-1.5 py-0.5 text-[11px] font-bold"
+            style={{ backgroundColor: `${theme.gold}20`, color: theme.gold }}
+          >
+            +{result.threeStarBonus} 3★ bonus
           </span>
         )}
       </div>
@@ -468,7 +478,7 @@ export const DailyRewardModal: React.FC<{
 }> = ({ theme, canClaim, currentDay, streak, onClaim, onClose }) => (
   <ModalBackdrop onClose={onClose}>
     <div
-      className="anim-modal w-full max-w-sm rounded-3xl p-6 shadow-2xl"
+      className="anim-modal w-full max-w-sm rounded-3xl p-6 shadow-2xl max-h-[92svh] overflow-y-auto [@media(max-height:500px)]:p-4"
       style={{
         backgroundColor: theme.surfaceBg,
         border: `1px solid ${theme.surfaceBorder}`,

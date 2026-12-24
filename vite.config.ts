@@ -6,6 +6,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    base: './',
     plugins: [
       react(),
       tailwindcss(),
@@ -43,16 +44,31 @@ export default defineConfig(() => {
             return;
           }
           const assetUrls: string[] = [];
+          const allAssets: string[] = [];
           if (fs.existsSync(assetsDir)) {
             for (const entry of fs.readdirSync(assetsDir).sort()) {
               if (/\.(js|css|woff2?|png|svg)$/i.test(entry)) {
-                assetUrls.push(`/assets/${entry}`);
+                allAssets.push(`/assets/${entry}`);
               }
             }
           }
-          // Simple deterministic version hash from sorted hashed asset filenames
+          // Precache only core initial shell assets referenced by dist/index.html.
+          // Lazy world/screen/modal chunks are cached on demand (Cache-First) by sw.js.
+          const indexHtmlPath = path.resolve(distDir, 'index.html');
+          if (fs.existsSync(indexHtmlPath)) {
+            const html = fs.readFileSync(indexHtmlPath, 'utf8');
+            const matches = html.match(/(?:\.)?\/assets\/[^"'?#\s>]+/g) ?? [];
+            for (const m of matches) {
+              const normalized = m.startsWith('./') ? m.slice(1) : m;
+              if (!assetUrls.includes(normalized)) assetUrls.push(normalized);
+            }
+          }
+          if (assetUrls.length === 0) {
+            assetUrls.push(...allAssets);
+          }
+          // Deterministic version hash across ALL built assets so any chunk update rotates caches
           let hash = 2166136261;
-          const seed = assetUrls.join('|') || 'static';
+          const seed = allAssets.join('|') || 'static';
           for (let i = 0; i < seed.length; i++) {
             hash ^= seed.charCodeAt(i);
             hash = Math.imul(hash, 16777619);
